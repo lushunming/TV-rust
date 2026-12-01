@@ -71,15 +71,21 @@ impl TVApp {
     ) {
         self.stop_internal_player();
 
-        // 主窗口句柄：eframe 建窗后即可通过标题找到
+        // 主窗口句柄：eframe 建窗后即可通过标题找到（仅 Windows 需要，
+        // Linux 下使用 OpenGL 渲染 API，不需要窗口句柄嵌入）
+        #[cfg(windows)]
         let parent = crate::core::internal_player::host_hwnd()
             .or_else(crate::core::internal_player::find_main_window)
             .unwrap_or(0);
+        #[cfg(not(windows))]
+        let parent = 0isize;
+        #[cfg(windows)]
         if parent == 0 {
             self.toast("找不到应用窗口句柄，无法内嵌播放；可改用外部播放器");
             self.player_overlay = PlayerOverlay::default();
             return;
         }
+        #[cfg(windows)]
         crate::core::internal_player::set_host_hwnd(parent);
 
         // 自动查找打包的 libmpv DLL（exe 同级目录 / mpv/ 子目录）

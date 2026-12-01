@@ -202,7 +202,13 @@ impl InternalPlayer {
             .collect::<Vec<_>>()
             .join(",");
         if !header_str.is_empty() {
+            crate::core::log::info(format!("libmpv headers: {}", header_str));
             set_opt("http-header-fields", &header_str)?;
+        }
+        
+        // 设置默认 User-Agent（如果未提供）
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("User-Agent")) {
+            set_opt("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")?;
         }
 
         let r = unsafe { (dll.mpv_initialize)(ctx) };
