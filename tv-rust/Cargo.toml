@@ -61,3 +61,31 @@ resources = [
 [package.metadata.packager.nsis]
 installMode = "currentUser"
 
+# AppImage 用 linuxdeploy 构建，它会把 AppDir 里所有 ELF（包括 jlink 运行时）都当成待部署依赖扫描。
+# JDK 自带的库之间是「运行期已加载」关系（libzip.so → libjvm.so 等），静态扫描会报
+# “Could not find dependency: libjvm.so”。这些库由 runtime/ 自己带，排除后既不会报错也不会被重复拷贝。
+[package.metadata.packager.appimage]
+excludedLibs = [
+    "libjvm*",
+    "libjava*",
+    "libjli*",
+    "libzip*",
+    "libnet*",
+    "libnio*",
+    "libmanagement*",
+    "libinstrument*",
+    "libverify*",
+    "libextnet*",
+    "libj2pkcs11*",
+    "libprefs*",
+    "libsctp*",
+    "libjawt*",
+    "libfontmanager*",
+    "libawt*",
+    "libjavajpeg*",
+    "liblcms*",
+    "libjimage*",
+    "libsunec*",
+    "libjsig*",
+]
+

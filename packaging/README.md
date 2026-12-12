@@ -99,6 +99,12 @@ jar / runtime / libmpv。deb 与 AppImage 用的是同一套 deb 目录结构，
 AppImage 的 `appimagetool` 由 cargo-packager 自动下载到 `~/.cache/cargo-packager`。
 脚本未带可执行位时用 `chmod +x packaging/packager.sh` 或 `bash packaging/packager.sh` 运行。
 
+AppImage 是用 linuxdeploy 拼的，它会把 AppDir 里所有 ELF（包括 jlink 运行时）都当依赖扫描，
+JDK 内部 `libzip.so → libjvm.so` 这种运行期靠已加载库满足的关系会被误判为缺失。所以：
+`Cargo.toml` 的 `appimage.excludedLibs` 排掉了 JDK 自带库，`packager.sh` 在构建 AppImage 前
+把 `runtime/lib`、`runtime/lib/server` 挂进 `LD_LIBRARY_PATH` 让解析能过。CI 里还有一步
+`Smoke test AppImage`：解包后直接跑 `runtime/bin/java -version`，避免发出运行时坏掉的 AppImage。
+
 ### macOS
 
 仍走 `package-macos.sh`：cargo-packager 的 .app 会把 resources 放进 `Contents/Resources/`，

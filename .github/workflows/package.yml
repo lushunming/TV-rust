@@ -5,10 +5,16 @@ name: package
 # macOS 暂不发布：没有 Developer ID 证书就无法签名/公证，出包会被 Gatekeeper 拦下，
 # 体感上等于发了个装不上的包；等签名链路具备后再加回来（packaging/package-macos.sh 保留备用）。
 # 触发方式：
-#   - 推 tag（v*）        → 两个平台构建完成后自动发布 GitHub Release
-#   - workflow_dispatch  → 只构建并上传 artifacts，不发布（用于验证打包链路）
+#   - 推 tag（v*）        → 构建并发布 GitHub Release
+#   - workflow_dispatch  → 填 tag 则重新构建并发布/更新那个 Release（不用重新打 tag）；
+#                          留空则只构建并上传 artifacts（用于验证打包链路）
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag（如 v0.4.0）；留空 = 只构建，不发布"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
 
@@ -17,7 +23,41 @@ permissions:
   contents: write
 
 jobs:
+  # 统一算出版本号与「是否发布」，避免 build / release 两处各自猜 tag。
+  # 手动触发时把已有 tag 填进 inputs.tag，就能在不重新打 tag 的情况下重发 Release。
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag and version
+        id: meta
+        shell: bash
+        run: |
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
+          # 允许填 0.4.0 这种不带 v 的写法
+          if [ -n "$tag" ] && [ "${tag#v}" = "$tag" ]; then
+            tag="v${tag}"
+          fi
+          if [ -n "$tag" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' tv-rust/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   build:
+    needs: setup
     strategy:
       fail-fast: false
       matrix:
@@ -72,26 +112,14 @@ jobs:
         working-directory: spider-host
         run: gradle --console=plain fatJar
 
-      # 打包脚本默认从 tv-rust/Cargo.toml 取版本号；打 tag 时以 tag 为准，
-      # 避免 Release 标题是 v1.2.8、资产却叫 TVRust-0.1.0 这种错位。
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            v="${GITHUB_REF_NAME#v}"
-          else
-            v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' tv-rust/Cargo.toml | head -n1)"
-          fi
-          echo "version=${v:-0.0.0}" >> "$GITHUB_OUTPUT"
-
-      # 便携包/安装包的文件名都来自 Cargo.toml 或脚本参数，打 tag 时把 tag 版本写进 Cargo.toml，
+      # 便携包/安装包的文件名都来自 Cargo.toml 或脚本参数，发布时把 tag 版本写进 Cargo.toml，
       # 避免 Release 是 v1.2.8、安装包却叫 TVRust_0.1.0_x64-setup.exe。
+      # 手动重发 Release 也走这里，所以不需要重新打 tag。
       - name: Sync Cargo.toml version
-        if: github.ref_type == 'tag'
+        if: needs.setup.outputs.publish == 'true'
         shell: bash
         run: |
-          sed -i 's/^version = ".*"/version = "${{ steps.ver.outputs.version }}"/' tv-rust/Cargo.toml
+          sed -i 's/^version = ".*"/version = "${{ needs.setup.outputs.version }}"/' tv-rust/Cargo.toml
           grep -m1 '^version' tv-rust/Cargo.toml
 
       - name: Linux GUI deps
@@ -105,12 +133,12 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/package-windows.ps1 -SkipHostJar -RecreateRuntime -Jdk "$env:JAVA_HOME" -Version "${{ steps.ver.outputs.version }}"
+        run: ./packaging/package-windows.ps1 -SkipHostJar -RecreateRuntime -Jdk "$env:JAVA_HOME" -Version "${{ needs.setup.outputs.version }}"
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.setup.outputs.version }}
         run: |
           chmod +x packaging/package-linux.sh
           ./packaging/package-linux.sh
@@ -130,16 +158,30 @@ jobs:
           chmod +x packaging/packager.sh
           ./packaging/packager.sh
 
+      # AppImage 里内置了 jlink 运行时，linuxdeploy 会遍历并可能改写 AppDir 内的二进制。
+      # 解包后直接跑一次 java，确认排除 JDK 库之后运行时还能用（--appimage-extract 不需要 FUSE）。
+      - name: Smoke test AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          appimg="$(ls dist/packager/*.AppImage | head -n1)"
+          chmod +x "$appimg"
+          rm -rf squashfs-root
+          "$appimg" --appimage-extract >/dev/null
+          test -f squashfs-root/usr/lib/TVRust/spider-host-all.jar
+          squashfs-root/usr/lib/TVRust/runtime/bin/java -version
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.paths }}
           if-no-files-found: error
 
-  # 只有 tag 推送才发布；手动触发仅产出 artifacts
+  # 发布条件由 setup 决定：推 tag，或手动触发并填了 tag。
+  # 已存在的 Release 会被复用、同名资产被替换，所以重发不需要重新打 tag。
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [setup, build]
+    if: needs.setup.outputs.publish == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -154,8 +196,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ needs.setup.outputs.tag }}
+          name: ${{ needs.setup.outputs.tag }}
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: true

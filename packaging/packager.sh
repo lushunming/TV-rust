@@ -64,6 +64,20 @@ done
 
 log "cargo-packager: $PACKAGER"
 log "formats       : $FORMATS"
+
+# linuxdeploy 会把 AppDir 里所有 ELF 都扫描一遍；jlink 运行时里的 libzip.so → libjvm.so
+# 这类依赖在运行期靠已加载的 libjvm 满足，静态扫描却会报 “Could not find dependency”。
+# 把运行时 lib 目录挂进 LD_LIBRARY_PATH，让 linuxdeploy 能解析到（配合 Cargo.toml 里
+# 的 appimage.excludedLibs，避免这些库被重复拷贝到 usr/lib）。
+case ",$FORMATS," in
+    *appimage*)
+        if [ -d "$STAGE/runtime/lib" ]; then
+            export LD_LIBRARY_PATH="$STAGE/runtime/lib:$STAGE/runtime/lib/server:${LD_LIBRARY_PATH:-}"
+            log "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+        fi
+        ;;
+esac
+
 cd "$ROOT/tv-rust"
 "$PACKAGER" --release --formats "$FORMATS"
 
