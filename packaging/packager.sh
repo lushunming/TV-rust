@@ -69,8 +69,26 @@ log "formats       : $FORMATS"
 # 这类依赖在运行期靠已加载的 libjvm 满足，静态扫描却会报 “Could not find dependency”。
 # 把运行时 lib 目录挂进 LD_LIBRARY_PATH，让 linuxdeploy 能解析到（配合 Cargo.toml 里
 # 的 appimage.excludedLibs，避免这些库被重复拷贝到 usr/lib）。
+#
+# 另外：cargo-packager 下载 AppRun 时统一写成 0764，模板里 `cp` 进 AppDir 后仍是这个权限，
+# appimagetool 会以“别人无法执行”为由直接拒绝出包。它的下载逻辑是“文件已存在就跳过”，
+# 所以提前把 AppRun 放进工具缓存并改正权限即可。
+ensure_apprun() {
+    local arch cache url
+    arch="$(uname -m)"
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+    url="https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${arch}"
+    mkdir -p "$cache"
+    if [ ! -f "$cache/AppRun-$arch" ]; then
+        log "fetching AppRun-$arch -> $cache"
+        curl -fsSL --retry 3 --connect-timeout 20 -o "$cache/AppRun-$arch" "$url"
+    fi
+    chmod 0755 "$cache/AppRun-$arch"
+}
+
 case ",$FORMATS," in
     *appimage*)
+        ensure_apprun
         if [ -d "$STAGE/runtime/lib" ]; then
             export LD_LIBRARY_PATH="$STAGE/runtime/lib:$STAGE/runtime/lib/server:${LD_LIBRARY_PATH:-}"
             log "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"

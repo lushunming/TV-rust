@@ -102,8 +102,13 @@ AppImage 的 `appimagetool` 由 cargo-packager 自动下载到 `~/.cache/cargo-p
 AppImage 是用 linuxdeploy 拼的，它会把 AppDir 里所有 ELF（包括 jlink 运行时）都当依赖扫描，
 JDK 内部 `libzip.so → libjvm.so` 这种运行期靠已加载库满足的关系会被误判为缺失。所以：
 `Cargo.toml` 的 `appimage.excludedLibs` 排掉了 JDK 自带库，`packager.sh` 在构建 AppImage 前
-把 `runtime/lib`、`runtime/lib/server` 挂进 `LD_LIBRARY_PATH` 让解析能过。CI 里还有一步
-`Smoke test AppImage`：解包后直接跑 `runtime/bin/java -version`，避免发出运行时坏掉的 AppImage。
+把 `runtime/lib`、`runtime/lib/server` 挂进 `LD_LIBRARY_PATH` 让解析能过。
+
+AppImage 还会卡在 AppRun 权限上：cargo-packager 下载 AppRun 时写成 0764，`cp` 进 AppDir 后
+appimagetool 会以“别人无法执行”为由拒绝出包。它在文件已存在时不会重复下载，所以
+`packager.sh` 里的 `ensure_apprun` 先把 AppRun 放进 `~/.cache/.cargo-packager/AppImage/`
+并 `chmod 0755`。CI 里还有一步 `Smoke test AppImage`：解包后直接跑 `runtime/bin/java -version`，
+避免发出运行时坏掉的 AppImage。
 
 ### macOS
 
