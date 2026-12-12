@@ -1,6 +1,6 @@
 [package]
 name = "tv_rust"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2024"
 description = "TV-Multiplatform 桌面客户端：Rust + egui 前端，Kotlin/Java 爬虫宿主随包分发"
 authors = ["TV-Multiplatform"]
