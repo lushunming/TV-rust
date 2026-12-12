@@ -1,6 +1,7 @@
 name: package
 
-# 两平台产物：每个平台在自己的 runner 上编译 + jlink（jlink 不能交叉生成运行时）。
+# 两平台产物：每个平台在自己的 runner 上编译 + jlink（jlink 不能交叉生成运行时），
+# 再由 cargo-packager 额外产出安装包：Windows = NSIS setup.exe，Linux = .deb + .AppImage。
 # macOS 暂不发布：没有 Developer ID 证书就无法签名/公证，出包会被 Gatekeeper 拦下，
 # 体感上等于发了个装不上的包；等签名链路具备后再加回来（packaging/package-macos.sh 保留备用）。
 # 触发方式：
@@ -23,10 +24,15 @@ jobs:
         include:
           - os: windows-latest
             artifact: TVRust-win-x64
-            pkg: dist/TVRust-*-win-x64.zip
+            paths: |
+              dist/TVRust-*-win-x64.zip
+              dist/packager/*.exe
           - os: ubuntu-22.04      # 较老 glibc，兼容性更好
             artifact: TVRust-linux-x64
-            pkg: dist/TVRust-*-linux-x86_64.tar.gz
+            paths: |
+              dist/TVRust-*-linux-x86_64.tar.gz
+              dist/packager/*.deb
+              dist/packager/*.AppImage
 
     runs-on: ${{ matrix.os }}
 
@@ -39,6 +45,22 @@ jobs:
           java-version: "25"       # jlink 必须来自目标平台 JDK；宿主运行时用 25 LTS
 
       - uses: dtolnay/rust-toolchain@stable
+
+      # cargo-packager 的安装包文件名取自 Cargo.toml 的 version，
+      # 缓存它避免每次跑 5 分钟的源码编译。
+      - name: Cache cargo-packager
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}
+
+      - name: Install cargo-packager
+        shell: bash
+        run: |
+          if ! command -v cargo-packager >/dev/null 2>&1; then
+            cargo install cargo-packager --locked --version 0.11.8
+          fi
+          cargo-packager --version
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -63,6 +85,15 @@ jobs:
           fi
           echo "version=${v:-0.0.0}" >> "$GITHUB_OUTPUT"
 
+      # 便携包/安装包的文件名都来自 Cargo.toml 或脚本参数，打 tag 时把 tag 版本写进 Cargo.toml，
+      # 避免 Release 是 v1.2.8、安装包却叫 TVRust_0.1.0_x64-setup.exe。
+      - name: Sync Cargo.toml version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          sed -i 's/^version = ".*"/version = "${{ steps.ver.outputs.version }}"/' tv-rust/Cargo.toml
+          grep -m1 '^version' tv-rust/Cargo.toml
+
       - name: Linux GUI deps
         if: runner.os == 'Linux'
         run: |
@@ -84,10 +115,25 @@ jobs:
           chmod +x packaging/package-linux.sh
           ./packaging/package-linux.sh
 
+      # cargo-packager 复用上一步的便携目录（jar + jlink runtime），只做安装包。
+      - name: Installer (Windows, NSIS)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/packager.ps1 -SkipPortable
+
+      - name: Installer (Linux, deb + AppImage)
+        if: runner.os == 'Linux'
+        env:
+          SKIP_PORTABLE: "1"
+          FORMATS: deb,appimage
+        run: |
+          chmod +x packaging/packager.sh
+          ./packaging/packager.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.pkg }}
+          path: ${{ matrix.paths }}
           if-no-files-found: error
 
   # 只有 tag 推送才发布；手动触发仅产出 artifacts

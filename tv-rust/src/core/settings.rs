@@ -2,7 +2,7 @@
 
 use crate::core::paths;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,15 +79,47 @@ fn java_exe_name() -> &'static str {
     }
 }
 
-/// 查找随包内置的 jlink 运行时（`<exe目录>/runtime/bin/java`）
-pub fn bundled_java() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let mut candidates = vec![dir.join("runtime").join("bin").join(java_exe_name())];
-    if let Some(parent) = dir.parent() {
-        candidates.push(parent.join("runtime").join("bin").join(java_exe_name()));
+/// 安装包形态下 cargo-packager 放资源的目录名：
+/// deb / rpm / AppImage 把资源装到 `usr/lib/<名字>/`，可执行文件在 `usr/bin/`。
+const BUNDLE_DIR_NAME: &str = "TVRust";
+
+/// 随包资源的候选目录（按优先级）：
+/// 1. 可执行文件同级（Windows 安装包、便携包）
+/// 2. 可执行文件上一级
+/// 3. `../lib/TVRust`（deb / rpm / AppImage：`/usr/bin/TVRust` → `/usr/lib/TVRust`）
+/// 4. `../share/TVRust`
+/// 5. `$APPDIR/usr/lib/TVRust`（AppImage 运行时兜底）
+pub fn bundle_resource_dirs() -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    bundle_dirs_from(exe_dir.as_deref(), appdir.as_deref())
+}
+
+/// `bundle_resource_dirs` 的纯函数版本：不读 current_exe / 环境变量，便于单测。
+fn bundle_dirs_from(exe_dir: Option<&Path>, appdir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir {
+        dirs.push(dir.to_path_buf());
+        if let Some(parent) = dir.parent() {
+            dirs.push(parent.to_path_buf());
+            dirs.push(parent.join("lib").join(BUNDLE_DIR_NAME));
+            dirs.push(parent.join("share").join(BUNDLE_DIR_NAME));
+        }
     }
-    candidates.into_iter().find(|p| p.is_file())
+    if let Some(appdir) = appdir {
+        dirs.push(appdir.join("usr").join("lib").join(BUNDLE_DIR_NAME));
+    }
+    dirs
+}
+
+/// 查找随包内置的 jlink 运行时（`<资源目录>/runtime/bin/java`）
+pub fn bundled_java() -> Option<PathBuf> {
+    bundle_resource_dirs()
+        .into_iter()
+        .map(|d| d.join("runtime").join("bin").join(java_exe_name()))
+        .find(|p| p.is_file())
 }
 
 /// Java 解析顺序：显式配置 → 随包 runtime → JAVA_HOME → PATH 中的 `java`。
@@ -119,16 +151,11 @@ pub fn autodetect_host_jar() -> Option<PathBuf> {
         }
     }
     const NAME: &str = "spider-host-all.jar";
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    // 打包形态优先：jar 与 exe 放在同一目录
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(NAME));
-            if let Some(parent) = dir.parent() {
-                candidates.push(parent.join(NAME));
-            }
-        }
-    }
+    // 打包形态优先：exe 同级，以及 `../lib/TVRust`（deb / AppImage）
+    let mut candidates: Vec<PathBuf> = bundle_resource_dirs()
+        .into_iter()
+        .map(|d| d.join(NAME))
+        .collect();
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("spider-host").join("build").join("libs").join(NAME));
         candidates.push(cwd.join(NAME));
@@ -200,14 +227,12 @@ pub fn detect_libmpv() -> Option<String> {
 
     #[cfg(not(windows))]
     {
-        // 随包分发：exe 同级目录优先（便携包里直接放的 libmpv）
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for name in &["libmpv.so.2", "libmpv.so", "libmpv.2.dylib", "libmpv.dylib"] {
-                    let p = dir.join(name);
-                    if p.is_file() {
-                        return Some(p.to_string_lossy().into_owned());
-                    }
+        // 随包分发：exe 同级 / ../lib/TVRust（deb、AppImage）里直接放的 libmpv
+        for dir in bundle_resource_dirs() {
+            for name in &["libmpv.so.2", "libmpv.so", "libmpv.2.dylib", "libmpv.dylib"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().into_owned());
                 }
             }
         }
@@ -304,4 +329,26 @@ pub fn detect_players() -> Vec<DetectedPlayer> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod bundle_dir_tests {
+    use super::*;
+
+    #[test]
+    fn deb_layout_falls_back_to_usr_lib() {
+        // deb / AppImage 安装后 exe 在 /usr/bin，资源在 /usr/lib/TVRust
+        let dirs = bundle_dirs_from(Some(Path::new("/usr/bin")), None);
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/usr/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/TVRust")));
+        assert!(dirs.contains(&PathBuf::from("/usr/share/TVRust")));
+    }
+
+    #[test]
+    fn appimage_appdir_is_searched() {
+        let appdir = Path::new("/tmp/.mount_TVRust/usr");
+        let exe_dir = appdir.join("bin");
+        let dirs = bundle_dirs_from(Some(&exe_dir), Some(Path::new("/tmp/.mount_TVRust")));
+        assert!(dirs.contains(&PathBuf::from("/tmp/.mount_TVRust/usr/lib/TVRust")));
+    }
 }

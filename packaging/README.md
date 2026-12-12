@@ -34,6 +34,77 @@ Rust 侧按"exe 同级目录"自动查找 jar 与 `runtime/bin/java`，所以三
 - `jdk.crypto.ec`：ECDHE 握手，缺了所有 HTTPS 请求静默失败（表现为爬虫 init 报 `Not a JSON Object: null`、首页空白）；
 - `jdk.charsets`：GBK/GB2312 解码，缺了中文站点解析失败。
 
+## 安装包（cargo-packager）
+
+便携包之外，Windows 还可以出标准安装包（开始菜单项、卸载项、图标、按用户安装免管理员）。
+用的是 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager)，配置写在
+`tv-rust/Cargo.toml` 的 `[package.metadata.packager]`。
+
+```powershell
+# 一条命令：构建 jar/runtime -> 暂存资源 -> 生成 NSIS 安装包
+powershell -ExecutionPolicy Bypass -File packaging\packager.ps1
+
+# 复用已建好的 dist\TVRust-win-x64，只重打安装包
+powershell -ExecutionPolicy Bypass -File packaging\packager.ps1 -SkipPortable
+```
+
+产物：`dist\packager\TVRust_<version>_x64-setup.exe`（实测 0.2.0 约 65 MB）。
+安装后目录就是便携包的结构：`TVRust.exe` + `spider-host-all.jar` + `runtime\` 平铺在同一层，
+所以 Rust 侧的「exe 同级目录」查找逻辑不用改。
+
+脚本做的事：
+
+1. 调用 `package-windows.ps1 -SkipZip` 构建 `TVRust.exe`、`spider-host-all.jar`、jlink runtime；
+2. 把 jar / `runtime\` / `LICENSE.txt` / `version.txt` 复制到 `tv-rust\bundle-assets\`（已 gitignore）；
+3. 在 `tv-rust` 里执行 `cargo-packager --release --formats nsis`，`resources` 按
+   `{ src, target }` 映射到安装目录根，`runtime` 落到 `runtime\`；
+4. 输出到 `dist\packager\`。
+
+依赖：`cargo install cargo-packager --locked`，或把 `cargo-packager.exe` 放到 `.tools\cargo-packager\bin\`
+（脚本会优先用 PATH，其次用这个本地目录）。NSIS 由 cargo-packager 自动下载到
+`%LOCALAPPDATA%\.cargo-packager\NSIS`。
+
+注意：
+
+- 安装包默认**不**带 `mpv-2.dll`，内置播放器仍由应用内按需下载；需要离线分发就用
+  `package-windows.ps1 -BundleLibMpv` 出便携 zip。
+- 如果 `cargo install` 报 `failed to parse crate metadata at ...\.crates.toml`，说明该文件被误写成了
+  cargo 镜像配置；把内容改成 `[v1]` 即可（它本应只存已安装二进制清单）。
+
+### Linux（deb / AppImage）
+
+```bash
+./packaging/packager.sh                    # 便携目录 + deb + AppImage
+SKIP_PORTABLE=1 ./packaging/packager.sh    # 复用已有便携目录，只重打安装包
+FORMATS=deb ./packaging/packager.sh        # 只出 deb
+```
+
+产物在 `dist/packager/`：`TVRust_<version>_amd64.deb`、`TVRust_<version>_amd64.AppImage`。
+
+安装后的布局和 Windows 不一样，cargo-packager 按 FHS 放：
+
+```
+/usr/bin/TVRust
+/usr/lib/TVRust/spider-host-all.jar
+/usr/lib/TVRust/runtime/bin/java
+/usr/share/applications/TVRust.desktop
+```
+
+为了不用用户手工填 jar 路径，`core::settings::bundle_resource_dirs()` 会在 exe 同级、
+`../lib/TVRust`、`../share/TVRust` 以及 AppImage 的 `$APPDIR/usr/lib/TVRust` 里依次找
+jar / runtime / libmpv。deb 与 AppImage 用的是同一套 deb 目录结构，所以两者都命中
+`usr/lib/TVRust`。
+
+依赖：`cargo-packager`（`cargo install cargo-packager --locked`），以及构建机的 JDK（含 jlink）。
+AppImage 的 `appimagetool` 由 cargo-packager 自动下载到 `~/.cache/cargo-packager`。
+脚本未带可执行位时用 `chmod +x packaging/packager.sh` 或 `bash packaging/packager.sh` 运行。
+
+### macOS
+
+仍走 `package-macos.sh`：cargo-packager 的 .app 会把 resources 放进 `Contents/Resources/`，
+而应用是在 `Contents/MacOS/`（exe 同级）找资源，两者对不上；要接过来需要把资源目标映射到
+`Contents/MacOS` 或再改一次资源定位逻辑。
+
 ## Windows
 
 ```powershell
@@ -143,8 +214,16 @@ BUNDLE_LIBMPV=1 LIBMPV_ARCHIVE=/root/pkgs/libmpv2_0.42.0-1ubuntu1_amd64.deb ./pa
 
 ## CI
 
-`.github/workflows/package.yml` 提供三平台矩阵：各自 `cargo build --release` + `jlink` + 打包，产物以 artifact 上传。
-触发方式：手动 `workflow_dispatch`，或推送 `v*` tag。
+`.github/workflows/package.yml` 提供 Windows / Linux 矩阵：各自 `cargo build --release` + `jlink` + 便携包，
+再用 cargo-packager 出安装包（Windows: `TVRust_<version>_x64-setup.exe`；Linux: `.deb` + `.AppImage`），
+全部以 artifact 上传。推 `v*` tag 时会把 tag 版本写回 `tv-rust/Cargo.toml`，保证安装包文件名与
+Release 版本一致，然后自动发布 Release。
+
+触发方式：手动 `workflow_dispatch`（只出 artifact，不发布），或推送 `v*` tag。
+
+cargo-packager 在 CI 里用 `cargo install cargo-packager --locked --version 0.11.8` 安装，
+并用 `actions/cache` 缓存 `~/.cargo/bin/cargo-packager*`；NSIS / linuxdeploy 由 cargo-packager
+在构建时自动下载（linuxdeploy 以 `--appimage-extract-and-run` 运行，runner 不需要 FUSE）。
 
 ## 数据目录
 

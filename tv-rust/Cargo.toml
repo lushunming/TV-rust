@@ -2,6 +2,14 @@
 name = "tv_rust"
 version = "0.2.0"
 edition = "2024"
+description = "TV-Multiplatform 桌面客户端：Rust + egui 前端，Kotlin/Java 爬虫宿主随包分发"
+authors = ["TV-Multiplatform"]
+license = "MIT"
+
+# 可执行文件名统一为 TVRust（与 build.rs 里的 OriginalFilename、便携包、安装包一致）。
+[[bin]]
+name = "TVRust"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
@@ -16,8 +24,40 @@ md-5 = "0.11.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls", "charset", "http2", "gzip", "system-proxy"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# 内置视频代理服务（core::video_proxy）
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+dashmap = "5"
+regex = "1"
+bytes = "1"
+futures-util = "0.3"
+async-stream = "0.3"
 libloading = "0.8"
 sevenz-rust = { version = "0.6.1", default-features = false }
 
 [build-dependencies]
 winres = "0.1"
+
+# cargo-packager 配置。安装包 / 应用包的具体格式由打包脚本按平台传入
+# （Windows: nsis，Linux: deb/appimage，macOS: app/dmg）。
+# 资源目录 bundle-assets 由 packaging/packager.ps1 / packager.sh 在打包前生成。
+[package.metadata.packager]
+productName = "TVRust"
+identifier = "com.tvmultiplatform.tvrust"
+publisher = "TV-Multiplatform"
+description = "TV-Multiplatform 桌面客户端：Rust + egui 前端，Kotlin/Java 爬虫宿主随包分发"
+authors = ["TV-Multiplatform"]
+licenseFile = "../LICENSE"
+icons = ["assets/icon.ico", "assets/icon-128.png", "assets/icon-64.png", "assets/icon-32.png"]
+outDir = "../dist/packager"
+resources = [
+    { src = "bundle-assets/spider-host-all.jar", target = "spider-host-all.jar" },
+    { src = "bundle-assets/runtime", target = "runtime" },
+]
+
+[package.metadata.packager.windows]
+# 安装到当前用户目录，无需管理员权限（与便携包一致）。
+
+[package.metadata.packager.nsis]
+installMode = "currentUser"
+

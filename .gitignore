@@ -21,7 +21,12 @@ cache
 #/composeApp/src/desktopMain/resources/res
 /tv-rust/target/
 /tv-rust/TV-Multiplatform/
+/tv-rust/bundle-assets/
 /dist/
+
+# cargo-packager 本地安装与临时 CARGO_HOME（打包脚本会自动选用 .tools 下的可执行文件）
+/.tools/
+/.tmp-cargo-home/
 
 # libmpv 运行时二进制（libmpv-2.dll ~118MB，超过 GitHub 单文件 100MB 上限）
 # 不进版本库：打包脚本首次会自动下载到 tv-rust/libmpv/cache/ 并复用

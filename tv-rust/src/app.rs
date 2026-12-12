@@ -5,6 +5,7 @@ use crate::core::host::SpiderHost;
 use crate::core::models::{RawApiConfig, SpiderResult, Type, Vod};
 use crate::core::settings::Settings;
 use crate::core::textures::TextureCache;
+use crate::core::video_proxy::VideoProxy;
 use crate::screens::detail::DetailState;
 use crate::screens::home::HomeState;
 use crate::screens::search::{SearchHit, SearchState};
@@ -89,6 +90,8 @@ pub struct TVApp {
     pub host_status: HostStatus,
     /// 宿主内置代理服务根地址（hello 下发），用于重写 127.0.0.1:9978 的本地 URL
     pub proxy_base: Option<String>,
+    /// 内置视频代理服务（LuProxy，端口 12345 起顺延）；None 表示启动失败
+    pub video_proxy: Option<VideoProxy>,
     pub config: Option<RawApiConfig>,
     pub cfg_id: String,
 
@@ -134,6 +137,8 @@ impl TVApp {
         theme::setup(&cc.egui_ctx);
         let settings = Settings::load();
         let (tx, rx) = std::sync::mpsc::channel();
+        // 内置视频代理服务（LuProxy）：项目启动即拉起，供加速链路使用
+        let video_proxy = VideoProxy::start(crate::core::video_proxy::DEFAULT_PORT);
         let mut app = TVApp {
             settings_page: SettingsPageState {
                 player_path_edit: settings.player_path.clone(),
@@ -146,6 +151,7 @@ impl TVApp {
             host: None,
             host_status: HostStatus::Starting,
             proxy_base: None,
+            video_proxy,
             config: None,
             cfg_id: String::new(),
             event_tx: tx,
@@ -653,6 +659,11 @@ impl TVApp {
             }
         }
         out
+    }
+
+    /// 内置视频代理服务根地址（LuProxy；未就绪时为 None）
+    pub fn video_proxy_base(&self) -> Option<String> {
+        self.video_proxy.as_ref().and_then(|p| p.base_url())
     }
 
     /// 站点 header（图片、播放地址复用），来自配置里的 site.header

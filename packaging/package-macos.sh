@@ -52,10 +52,10 @@ log "jdk    : $JAVA_HOME"
 log "building : cargo build --release ${TARGET:+(target $TARGET)} ..."
 if [ -n "$TARGET" ]; then
     cargo build --manifest-path "$ROOT/tv-rust/Cargo.toml" --release --target "$TARGET"
-    BIN="$ROOT/tv-rust/target/$TARGET/release/tv_rust"
+    BIN="$ROOT/tv-rust/target/$TARGET/release/TVRust"
 else
     cargo build --manifest-path "$ROOT/tv-rust/Cargo.toml" --release
-    BIN="$ROOT/tv-rust/target/release/tv_rust"
+    BIN="$ROOT/tv-rust/target/release/TVRust"
 fi
 [ -f "$BIN" ] || die "编译产物不存在: $BIN"
 

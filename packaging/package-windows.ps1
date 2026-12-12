@@ -207,7 +207,7 @@ if (-not (Test-Path $jar)) { throw "Missing host jar: $jar" }
 
 # 2) release binary
 $tvRustDir = Join-Path $Root "tv-rust"
-$exeName = "tv_rust.exe"
+$exeName = "TVRust.exe"
 $exePath = Join-Path $tvRustDir ("target\release\" + $exeName)
 if (-not $SkipCargoBuild) {
     Write-Host "building : cargo build --release ..."
