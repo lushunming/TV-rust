@@ -190,15 +190,35 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -lh dist
+      # upload-artifact 以「所有文件的公共父目录」为根，所以产物会带着 dist/ 与
+      # dist/packager/ 的层级回来。这里统一抽到 release-assets/，避免发布时用
+      # dist/* 只匹配到顶层 zip，把 deb / AppImage / setup.exe 静默漏掉。
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find dist -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) \
+            -exec cp -v {} release-assets/ \;
+          ls -lh release-assets
+
+      # 缺任何一种就显式报错，不再出现“发布成功但少几个平台包”的情况
+      - name: Check release assets
+        run: |
+          set -euo pipefail
+          for pat in '*.zip' '*.tar.gz' '*.exe' '*.deb' '*.AppImage'; do
+            if ! compgen -G "release-assets/$pat" >/dev/null; then
+              echo "::error::release-assets 缺少 $pat，对应平台的构建/封装步骤可能被跳过或失败了"
+              exit 1
+            fi
+          done
+          echo "OK: zip / tar.gz / setup.exe / deb / AppImage 均已就绪"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.setup.outputs.tag }}
           name: ${{ needs.setup.outputs.tag }}
-          files: dist/*
+          files: release-assets/*
           fail_on_unmatched_files: true
           generate_release_notes: true
           draft: false
