@@ -27,6 +27,9 @@ pub enum Screen {
     Settings,
 }
 
+/// 搜索时同时在途的最大站点数
+const SEARCH_CONCURRENCY: usize = 4;
+
 #[derive(Debug, Clone)]
 pub enum HostStatus {
     Starting,
@@ -44,7 +47,7 @@ pub enum AppEvent {
     HomeTypes(SpiderResult),
     HomeVideos(SpiderResult),
     CategoryPage { page: i32, result: SpiderResult },
-    SearchSiteResult { site_key: String, site_name: String, vods: Vec<Vod>, error: Option<String> },
+    SearchSiteResult { generation: u64, site_key: String, site_name: String, vods: Vec<Vod>, error: Option<String> },
     DetailLoaded { result: SpiderResult },
     DetailError(String),
     PlayReady {
@@ -204,7 +207,8 @@ impl TVApp {
         // 让长时间挂着看剧时宿主的内存曲线往下走而不是只涨不降。
         let heap = self.settings.host_memory_mb.max(128);
         let initial = 16.min(heap);
-        let jvm_args = vec![
+        let java = crate::core::settings::resolve_java(&self.settings.java_path);
+        let mut jvm_args = vec![
             format!("-Xms{initial}m"),
             format!("-Xmx{heap}m"),
             "-XX:+UseG1GC".to_string(),
@@ -212,7 +216,25 @@ impl TVApp {
             "-XX:+UseStringDeduplication".to_string(),
             "-XX:+ExitOnOutOfMemoryError".to_string(),
         ];
-        let java = crate::core::settings::resolve_java(&self.settings.java_path);
+        // 紧凑对象头：JDK 25+ 为产品特性（直接开启）；JDK 24 为实验特性需要解锁。
+        // 更老的 JDK 不认识该参数（会导致 JVM 启动失败），检测版本后跳过。
+        match crate::core::settings::java_major_version(&java) {
+            Some(v) if v >= 25 => {
+                jvm_args.push("-XX:+UseCompactObjectHeaders".to_string());
+            }
+            Some(24) => {
+                jvm_args.push("-XX:+UnlockExperimentalVMOptions".to_string());
+                jvm_args.push("-XX:+UseCompactObjectHeaders".to_string());
+            }
+            Some(v) => {
+                crate::core::log::info(format!(
+                    "java {v} 不支持 -XX:+UseCompactObjectHeaders（需要 JDK 25+），已跳过该参数"
+                ));
+            }
+            None => {
+                crate::core::log::warn("无法检测 Java 版本，已跳过 -XX:+UseCompactObjectHeaders");
+            }
+        }
         crate::core::log::info(format!(
             "starting host: java={} jar={} heap={}m args={:?}",
             java, jar, heap, jvm_args
@@ -497,28 +519,22 @@ impl TVApp {
             return;
         }
         self.search.sites = sites;
-        self.search_more();
+        self.pump_search();
     }
 
-    pub fn search_more(&mut self) {
-        let batch = self.settings.search_batch.max(1);
+    /// 保持最多 [`SEARCH_CONCURRENCY`] 个站点同时在途；某个站点返回后立即补发下一个，
+    /// 直到所有站点都搜索完。结果由 `process_events` 逐站点追加展示。
+    pub fn pump_search(&mut self) {
         let Some(host) = self.host.clone() else { return };
         let tx = self.event_tx.clone();
-        let take: Vec<crate::core::models::Site> = self
-            .search
-            .sites
-            .iter()
-            .skip(self.search.next_batch)
-            .take(batch)
-            .cloned()
-            .collect();
-        if take.is_empty() {
-            return;
-        }
-        self.search.next_batch += take.len();
-        self.search.pending += take.len();
+        let generation = self.search.generation;
         let query = self.search.query.clone();
-        for site in take {
+        while self.search.pending < SEARCH_CONCURRENCY
+            && self.search.next_site < self.search.sites.len()
+        {
+            let site = self.search.sites[self.search.next_site].clone();
+            self.search.next_site += 1;
+            self.search.pending += 1;
             let host = host.clone();
             let tx = tx.clone();
             let q = query.clone();
@@ -530,12 +546,14 @@ impl TVApp {
                 );
                 let ev = match res {
                     Ok(r) => AppEvent::SearchSiteResult {
+                        generation,
                         site_key: site.key.clone(),
                         site_name: site.name.clone(),
                         vods: r.list,
                         error: None,
                     },
                     Err(e) => AppEvent::SearchSiteResult {
+                        generation,
                         site_key: site.key.clone(),
                         site_name: site.name.clone(),
                         vods: vec![],
@@ -815,19 +833,33 @@ impl TVApp {
                     self.home.loading = false;
                     self.home.loading_more = false;
                 }
-                AppEvent::SearchSiteResult { site_key, site_name, vods, error } => {
+                AppEvent::SearchSiteResult { generation, site_key, site_name, vods, error } => {
+                    // 丢弃上一次搜索的迟到结果，避免新旧结果混在一起
+                    if generation != self.search.generation {
+                        continue;
+                    }
                     self.search.pending = self.search.pending.saturating_sub(1);
                     if let Some(e) = error {
                         self.search.error_count += 1;
                         self.toast(format!("{}: {}", site_name, e));
                     }
+                    let mut added = false;
                     for v in vods {
                         self.search.results.push(SearchHit {
                             site_key: site_key.clone(),
                             site_name: site_name.clone(),
                             vod: v,
                         });
+                        added = true;
                     }
+                    // 有新结果立刻重绘，不等下一轮定时刷新
+                    if added {
+                        if let Some(ctx) = &self.egui_ctx {
+                            ctx.request_repaint();
+                        }
+                    }
+                    // 补发下一个站点，维持并发数直到全部搜索结束
+                    self.pump_search();
                 }
                 AppEvent::DetailLoaded { result } => {
                     self.detail.loading = false;
@@ -931,40 +963,87 @@ impl TVApp {
     }
 
     fn draw_top_panel(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("main_tabs").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("TV Rust").color(theme::ACCENT).size(18.0).strong());
-                ui.separator();
-                let tabs = [
-                    (Screen::Home, "首页"),
-                    (Screen::Search, "搜索"),
-                    (Screen::History, "历史"),
-                    (Screen::Settings, "设置"),
-                ];
-                for (s, label) in tabs {
-                    let selected = self.screen == s;
-                    if ui.selectable_label(selected, egui::RichText::new(label).color(if selected { theme::ACCENT } else { theme::TEXT })).clicked() {
-                        self.screen = s;
+        egui::TopBottomPanel::top("main_tabs")
+            .exact_height(56.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(20, 8)),
+            )
+            .show(ctx, |ui| {
+                let panel_rect = ui.max_rect();
+                ui.horizontal_centered(|ui| {
+                    // 品牌标识：圆角方块 + 播放三角
+                    let (logo_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+                    let p = ui.painter_at(logo_rect);
+                    p.rect(
+                        logo_rect,
+                        9.0,
+                        theme::ACCENT,
+                        egui::Stroke::NONE,
+                        egui::StrokeKind::Inside,
+                    );
+                    let c = logo_rect.center();
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            egui::pos2(c.x - 4.0, c.y - 6.5),
+                            egui::pos2(c.x + 7.0, c.y),
+                            egui::pos2(c.x - 4.0, c.y + 6.5),
+                        ],
+                        egui::Color32::from_rgb(8, 16, 28),
+                        egui::Stroke::NONE,
+                    ));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("TV").color(theme::TEXT).size(18.0).strong());
+                    ui.label(egui::RichText::new("Rust").color(theme::ACCENT).size(18.0).strong());
+                    ui.add_space(18.0);
+                    let (line_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(1.0, 22.0), egui::Sense::hover());
+                    ui.painter().rect_filled(line_rect, 0.0, theme::BORDER_SOFT);
+                    ui.add_space(8.0);
+
+                    let tabs = [
+                        (Screen::Home, "首页"),
+                        (Screen::Search, "搜索"),
+                        (Screen::History, "历史"),
+                        (Screen::Settings, "设置"),
+                    ];
+                    for (s, label) in tabs {
+                        if theme::nav_pill(ui, label, self.screen == s).clicked() {
+                            self.screen = s;
+                        }
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(egui::RichText::new("↻ 重新加载配置").size(12.0).color(theme::ACCENT)).clicked() {
-                        self.request_load_config();
-                    }
-                    match &self.host_status {
-                        HostStatus::Starting => ui.label(egui::RichText::new("● 宿主启动中").color(theme::TEXT_DIM).size(12.0)),
-                        HostStatus::Ready(info) => ui.label(egui::RichText::new(format!("● {}", info)).color(theme::ACCENT).size(12.0)),
-                        HostStatus::Failed(e) => ui.label(egui::RichText::new(format!("● {}", e)).color(theme::DANGER).size(12.0)),
-                    };
-                    let site = self.home.site_name.clone();
-                    if !site.is_empty() && matches!(self.screen, Screen::Home | Screen::Detail) {
-                        ui.label(egui::RichText::new(format!("当前站源: {}", site)).color(theme::TEXT_DIM).size(12.0));
-                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::button(ui, "↻ 重新加载配置", theme::ButtonKind::Ghost).clicked() {
+                            self.request_load_config();
+                        }
+                        ui.add_space(2.0);
+                        match &self.host_status {
+                            HostStatus::Starting => {
+                                theme::status_chip(ui, "宿主启动中", theme::TEXT_DIM);
+                            }
+                            HostStatus::Ready(info) => {
+                                theme::status_chip(ui, info, theme::GREEN);
+                            }
+                            HostStatus::Failed(e) => {
+                                theme::status_chip(ui, e, theme::DANGER);
+                            }
+                        }
+                        let site = self.home.site_name.clone();
+                        if !site.is_empty() && matches!(self.screen, Screen::Home | Screen::Detail) {
+                            theme::status_chip(ui, &format!("站源 · {}", site), theme::ACCENT);
+                        }
+                    });
                 });
+                // 底部细分隔线
+                ui.painter().hline(
+                    panel_rect.x_range(),
+                    panel_rect.bottom(),
+                    egui::Stroke::new(1.0, theme::BORDER_SOFT),
+                );
             });
-            ui.add_space(4.0);
-        });
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
@@ -982,11 +1061,22 @@ impl TVApp {
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -28.0])
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(theme::BG_PANEL)
-                        .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                    egui::Frame::new()
+                        .fill(theme::CARD)
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgba_unmultiplied(98, 182, 255, 120),
+                        ))
+                        .corner_radius(12)
+                        .inner_margin(egui::Margin::symmetric(20, 12))
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 6],
+                            blur: 24,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(120),
+                        })
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new(msg).color(theme::TEXT));
+                            ui.label(egui::RichText::new(msg).color(theme::TEXT).size(14.0));
                         });
                 });
         }

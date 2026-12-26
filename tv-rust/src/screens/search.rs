@@ -3,8 +3,8 @@
 use crate::app::{AppEvent, TVApp};
 use crate::core::hot::HotData;
 use crate::core::models::Vod;
-use crate::theme::{ACCENT, CARD, TEXT, TEXT_DIM};
-use egui::{Align2, FontId, Pos2, RichText, ScrollArea, Sense, Vec2};
+use crate::theme::{self, ACCENT, BORDER, BORDER_SOFT, CARD, CARD_HOVER, GOLD, INPUT_BG, TEXT, TEXT_DIM, TEXT_FAINT};
+use egui::{Align2, Color32, FontId, Pos2, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -20,9 +20,13 @@ pub struct SearchState {
     pub query: String,
     pub results: Vec<SearchHit>,
     pub sites: Vec<crate::core::models::Site>,
-    pub next_batch: usize,
+    /// 已在途/已派发的站点数（下一个待派发站点下标）
+    pub next_site: usize,
+    /// 当前在途请求数（最多 4 个）
     pub pending: usize,
     pub error_count: usize,
+    /// 搜索编号：每次重新搜索自增，用于丢弃旧搜索的迟到结果
+    pub generation: u64,
     pub suggest: SuggestState,
 }
 
@@ -72,10 +76,11 @@ impl SuggestState {
 
 impl SearchState {
     pub fn reset(&mut self, query: String) {
+        self.generation = self.generation.wrapping_add(1);
         self.query = query;
         self.results.clear();
         self.sites.clear();
-        self.next_batch = 0;
+        self.next_site = 0;
         self.pending = 0;
         self.error_count = 0;
         self.suggest.suppress();
@@ -85,95 +90,168 @@ impl SearchState {
 impl TVApp {
     pub fn ui_search(&mut self, ctx: &egui::Context) {
         let mut input_rect: Option<egui::Rect> = None;
-        egui::TopBottomPanel::top("search_bar").show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.search.input)
-                        .hint_text("输入关键词搜索（回车开始）")
-                        .desired_width(ui.available_width() - 110.0),
-                );
-                if resp.changed() {
+        egui::TopBottomPanel::top("search_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(20, 12)),
+            )
+            .show(ctx, |ui| {
+                let mut changed = false;
+                let mut enter = false;
+                ui.horizontal(|ui| {
+                    let btn_w = 88.0;
+                    // 预留输入框外框左右内边距（14*2）与间距
+                    let input_w = (ui.available_width() - btn_w - 12.0 - 30.0).max(200.0);
+                    let frame_resp = egui::Frame::new()
+                        .fill(INPUT_BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(11)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(input_w);
+                            ui.horizontal(|ui| {
+                                // 矢量放大镜图标
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
+                                let p = ui.painter_at(icon_rect);
+                                let c = icon_rect.center();
+                                let st = Stroke::new(1.4_f32, TEXT_FAINT);
+                                p.circle_stroke(Pos2::new(c.x - 1.0, c.y - 1.0), 4.0, st);
+                                p.line_segment(
+                                    [
+                                        Pos2::new(c.x + 2.0, c.y + 2.0),
+                                        Pos2::new(c.x + 6.0, c.y + 6.0),
+                                    ],
+                                    st,
+                                );
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.search.input)
+                                        .frame(false)
+                                        .hint_text(RichText::new("搜索影视剧、综艺、动漫…").color(TEXT_FAINT))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                changed = resp.changed();
+                                enter = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            });
+                        });
+                    input_rect = Some(frame_resp.response.rect);
+                    if theme::button_min_width(ui, "搜索", theme::ButtonKind::Primary, btn_w).clicked()
+                        || enter
+                    {
+                        self.search.suggest.suppress();
+                        self.do_search();
+                        changed = false;
+                    }
+                });
+                if changed {
                     self.search.suggest.on_input();
                 }
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button(RichText::new("搜索").color(ACCENT)).clicked() || enter {
-                    self.search.suggest.suppress();
-                    self.do_search();
-                }
-                input_rect = Some(resp.rect);
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
                 if !self.search.query.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "关键词: {}  ·  结果 {} 条  ·  {} / {} 站点完成",
-                            self.search.query,
-                            self.search.results.len(),
-                            self.search.next_batch - self.search.pending,
-                            self.search.sites.len()
-                        ))
-                        .color(TEXT_DIM),
-                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("「{}」", self.search.query))
+                                .color(TEXT)
+                                .size(13.0)
+                                .strong(),
+                        );
+                        ui.label(RichText::new("·").color(TEXT_FAINT));
+                        ui.label(
+                            RichText::new(format!("{} 条结果", self.search.results.len()))
+                                .color(TEXT_DIM)
+                                .size(12.5),
+                        );
+                        ui.label(RichText::new("·").color(TEXT_FAINT));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} / {} 站点完成",
+                                self.search.next_site - self.search.pending,
+                                self.search.sites.len()
+                            ))
+                            .color(TEXT_DIM)
+                            .size(12.5),
+                        );
+                    });
                 }
             });
-            ui.add_space(4.0);
-        });
 
         // 联想下拉层（画在面板之后，避免被面板裁切）
         if let Some(rect) = input_rect {
             self.pump_suggest(ctx, rect);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let hits = self.search.results.clone();
-            if hits.is_empty() && self.search.query.is_empty() {
-                // 搜索页空态即热搜面板（对齐原项目 SearchPage 的 HotPanel）
-                if let Some(title) = hot_panel(ui, &self.hot.items) {
-                    self.search.input = title;
-                    self.do_search();
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
+                theme::paint_backdrop(ui);
+                let hits = self.search.results.clone();
+                if hits.is_empty() && self.search.query.is_empty() {
+                    // 搜索页空态即热搜面板（对齐原项目 SearchPage 的 HotPanel）
+                    if let Some(title) = hot_panel(ui, &self.hot.items) {
+                        self.search.input = title;
+                        self.do_search();
+                    }
+                    return;
                 }
-                return;
-            }
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let cell_w = 150.0;
-                let gap = 10.0;
-                let cols = ((ui.available_width() / (cell_w + gap)).floor() as usize).max(1);
-                let chunks: Vec<&[SearchHit]> = hits.chunks(cols).collect();
-                egui::Grid::new("search_grid").spacing([gap as f32, 14.0]).show(ui, |ui| {
-                    for chunk in chunks {
-                        for hit in chunk {
-                            ui.vertical(|ui| {
-                                let resp = self.poster_cell(ui, &hit.vod.vod_pic, &hit.vod.vod_name, &hit.vod.vod_remarks, cell_w, &hit.site_key);
-                                if resp.clicked() {
-                                    let (sk, vid) = (hit.site_key.clone(), hit.vod.vod_id.clone());
-                                    self.open_detail(sk, vid);
+                ScrollArea::vertical()
+                    .id_salt("search_results_scroll")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                    if hits.is_empty() {
+                        ui.add_space(90.0);
+                        ui.vertical_centered(|ui| {
+                            if self.search.pending > 0 {
+                                ui.add(egui::Spinner::new().size(28.0));
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("正在搜索各站点…").color(TEXT_DIM).size(15.0));
+                            } else {
+                                ui.label(RichText::new("✦").color(TEXT_FAINT).size(34.0));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("未找到相关内容").color(TEXT_DIM).size(15.0));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("换个关键词试试").color(TEXT_FAINT).size(12.5));
+                            }
+                        });
+                    } else {
+                        let cell_w = 154.0;
+                        let gap = 14.0;
+                        let cols = ((ui.available_width() / (cell_w + gap)).floor() as usize).max(1);
+                        let chunks: Vec<&[SearchHit]> = hits.chunks(cols).collect();
+                        egui::Grid::new("search_grid").spacing([gap as f32, 20.0]).show(ui, |ui| {
+                            for chunk in chunks {
+                                for hit in chunk {
+                                    ui.vertical(|ui| {
+                                        let resp = self.poster_cell(ui, &hit.vod.vod_pic, &hit.vod.vod_name, &hit.vod.vod_remarks, cell_w, &hit.site_key);
+                                        if resp.clicked() {
+                                            let (sk, vid) = (hit.site_key.clone(), hit.vod.vod_id.clone());
+                                            self.open_detail(sk, vid);
+                                        }
+                                        ui.label(RichText::new(trunc(&hit.site_name, 10)).color(TEXT_FAINT).size(11.5));
+                                    });
                                 }
-                                ui.label(RichText::new(trunc(&hit.site_name, 10)).color(TEXT_DIM).size(11.0));
-                            });
-                        }
-                        ui.end_row();
+                                ui.end_row();
+                            }
+                        });
                     }
-                });
 
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if self.search.pending > 0 {
-                        ui.add(egui::Spinner::new().size(16.0));
-                        ui.label(RichText::new("搜索中…").color(TEXT_DIM));
-                    }
-                    let has_more = self.search.next_batch < self.search.sites.len();
-                    if ui
-                        .add_enabled(has_more && self.search.pending == 0, egui::Button::new(RichText::new("加载更多站点").color(if has_more { ACCENT } else { TEXT_DIM })))
-                        .clicked()
-                    {
-                        self.search_more();
-                    }
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if self.search.pending > 0 {
+                            ui.add(egui::Spinner::new().size(15.0));
+                            ui.label(RichText::new("搜索中…").color(TEXT_DIM).size(12.5));
+                        } else if self.search.next_site >= self.search.sites.len() {
+                            ui.label(RichText::new("已搜索全部站点").color(TEXT_FAINT).size(12.5));
+                        }
+                    });
+                    ui.add_space(12.0);
                 });
-                ui.add_space(10.0);
             });
-        });
     }
 }
 
@@ -182,15 +260,16 @@ impl TVApp {
 fn hot_panel(ui: &mut egui::Ui, items: &[HotData]) -> Option<String> {
     let mut picked: Option<String> = None;
 
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("热搜").color(TEXT).size(20.0).strong());
-        ui.add_space(8.0);
-        if !items.is_empty() {
-            ui.label(RichText::new(format!("{} 条", items.len())).color(TEXT_DIM).size(12.0));
-        }
-    });
-    ui.add_space(8.0);
+    theme::section_header(ui, "热搜", None);
+    ui.add_space(2.0);
+    if !items.is_empty() {
+        ui.label(
+            RichText::new(format!("{} 条热门内容 · 点击直接搜索", items.len()))
+                .color(TEXT_DIM)
+                .size(12.5),
+        );
+    }
+    ui.add_space(10.0);
 
     if items.is_empty() {
         ui.label(RichText::new("热搜暂不可用：需要联网拉取，后台刷新完成后会自动出现").color(TEXT_DIM));
@@ -198,36 +277,63 @@ fn hot_panel(ui: &mut egui::Ui, items: &[HotData]) -> Option<String> {
     }
 
     ScrollArea::vertical()
+        .id_salt("hot_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for h in items {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(230.0, 66.0), Sense::click());
+                for (i, h) in items.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(252.0, 70.0), Sense::click());
+                    let hovered = resp.hovered();
                     let painter = ui.painter_at(rect);
 
-                    if resp.hovered() {
-                        painter.rect_filled(rect.expand(1.0), 13.0, ACCENT.gamma_multiply(0.45));
-                    }
-                    painter.rect_filled(rect, 12.0, CARD);
+                    painter.rect(
+                        rect,
+                        12.0,
+                        if hovered { CARD_HOVER } else { CARD },
+                        Stroke::new(
+                            1.0,
+                            if hovered {
+                                Color32::from_rgba_unmultiplied(98, 182, 255, 120)
+                            } else {
+                                BORDER_SOFT
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+
+                    // 排名徽标：前 3 名用金色
+                    let rank_rect = egui::Rect::from_min_size(
+                        Pos2::new(rect.left() + 12.0, rect.top() + 12.0),
+                        Vec2::new(26.0, 22.0),
+                    );
+                    let rank_color = if i < 3 { GOLD } else { TEXT_FAINT };
+                    painter.rect_filled(rank_rect, 6.0, Color32::from_rgba_unmultiplied(98, 182, 255, 22));
+                    painter.text(
+                        rank_rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{}", i + 1),
+                        FontId::proportional(12.0),
+                        rank_color,
+                    );
 
                     painter.text(
-                        Pos2::new(rect.left() + 12.0, rect.top() + 11.0),
+                        Pos2::new(rect.left() + 48.0, rect.top() + 11.0),
                         Align2::LEFT_TOP,
-                        trunc(h.title.trim(), 12),
-                        FontId::proportional(15.0),
-                        TEXT,
+                        trunc(h.title.trim(), 11),
+                        FontId::proportional(14.5),
+                        if hovered { ACCENT } else { TEXT },
                     );
                     let sub = if h.upinfo.trim().is_empty() {
                         "—".to_string()
                     } else {
-                        trunc(h.upinfo.trim(), 14)
+                        trunc(h.upinfo.trim(), 13)
                     };
                     painter.text(
-                        Pos2::new(rect.left() + 12.0, rect.top() + 36.0),
+                        Pos2::new(rect.left() + 48.0, rect.top() + 37.0),
                         Align2::LEFT_TOP,
                         sub,
                         FontId::proportional(11.5),
-                        TEXT_DIM,
+                        TEXT_FAINT,
                     );
 
                     let has_tip = !h.comment.trim().is_empty() || !h.description.trim().is_empty();
@@ -238,7 +344,7 @@ fn hot_panel(ui: &mut egui::Ui, items: &[HotData]) -> Option<String> {
                                 ui.label(RichText::new(h.comment.trim()).color(TEXT).strong());
                             }
                             if !h.description.trim().is_empty() {
-                                ui.add_space(2.0);
+                                ui.add_space(4.0);
                                 ui.label(RichText::new(h.description.trim()).color(TEXT_DIM).size(12.0));
                             }
                         })
@@ -311,17 +417,28 @@ impl TVApp {
         let mut picked: Option<String> = None;
         egui::Area::new(egui::Id::new("search_suggest"))
             .order(egui::Order::Foreground)
-            .fixed_pos(anchor.left_bottom() + egui::vec2(0.0, 4.0))
+            .fixed_pos(anchor.left_bottom() + egui::vec2(0.0, 6.0))
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .fill(crate::theme::BG_PANEL)
-                    .stroke(egui::Stroke::new(1.0_f32, CARD))
+                egui::Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 20,
+                        spread: 0,
+                        color: Color32::from_black_alpha(100),
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(anchor.width());
-                        ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        ui.set_width(anchor.width() - 16.0);
+                        ScrollArea::vertical()
+                            .id_salt("suggest_scroll")
+                            .max_height(260.0)
+                            .show(ui, |ui| {
                             for it in &items {
                                 let resp = ui.add_sized(
-                                    [ui.available_width(), 26.0],
+                                    [ui.available_width(), 30.0],
                                     egui::Button::new(RichText::new(it).color(TEXT)).frame(false),
                                 );
                                 if resp.clicked() {

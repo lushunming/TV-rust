@@ -9,7 +9,7 @@
 //! 所以控制条必须放在视频区**之外**（底部独立一条），否则会被画面挡住。
 
 use crate::app::TVApp;
-use crate::theme::{ACCENT, BG, BG_PANEL, CARD, DANGER, TEXT, TEXT_DIM};
+use crate::theme::{self, ACCENT, BG, BG_PANEL, DANGER, TEXT, TEXT_DIM};
 use egui::{Color32, RichText};
 
 /// 播放层状态
@@ -322,9 +322,20 @@ impl TVApp {
         // 非全屏：控制条用独立面板，不压画面
         if !fullscreen {
             egui::TopBottomPanel::bottom("internal_player_bar")
-                .exact_height(46.0)
-                .frame(egui::Frame::new().fill(BG_PANEL).inner_margin(egui::Margin::symmetric(8, 4)))
-                .show(ctx, |ui| self.player_controls_buttons(ui));
+                .exact_height(52.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG_PANEL)
+                        .inner_margin(egui::Margin::symmetric(14, 7)),
+                )
+                .show(ctx, |ui| {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.max_rect().top(),
+                        egui::Stroke::new(1.0, theme::BORDER_SOFT),
+                    );
+                    self.player_controls_buttons(ui);
+                });
         }
 
         // 进度条高度：非全屏时在中央面板底部预留；全屏时改为浮层，不改变视频尺寸
@@ -335,22 +346,28 @@ impl TVApp {
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
 
-                // 顶部信息条：标题 + 时间（一直显示）
-                let info_h = 34.0;
+                // 顶部信息条：返回 + 标题 + 时间（一直显示）
+                let info_h = 48.0;
                 if info_h > 0.0 {
                     let info_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), info_h));
-                    ui.painter().rect_filled(info_rect, 0.0, Color32::from_black_alpha(190));
+                    ui.painter().rect_filled(info_rect, 0.0, Color32::from_black_alpha(160));
                     let mut info_ui = ui.new_child(
                         egui::UiBuilder::new()
-                            .max_rect(info_rect.shrink2(egui::vec2(10.0, 6.0))),
+                            .max_rect(info_rect.shrink2(egui::vec2(14.0, 7.0))),
                     );
                     info_ui.horizontal(|ui| {
+                        // 返回按钮放在左上角，符合用户习惯（全屏/非全屏都可用）
+                        if theme::button(ui, "← 返回", theme::ButtonKind::Ghost).clicked() {
+                            self.stop_internal_player();
+                            return;
+                        }
+                        ui.add_space(4.0);
                         let label = if self.player_overlay.title.is_empty() {
                             "内置播放器".to_string()
                         } else {
                             self.player_overlay.title.clone()
                         };
-                        ui.label(RichText::new(label).color(TEXT).size(13.0));
+                        ui.label(RichText::new(label).color(TEXT).size(14.5));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format!(
@@ -363,7 +380,7 @@ impl TVApp {
                                     }
                                 ))
                                 .color(TEXT_DIM)
-                                .size(12.0),
+                                .size(12.5),
                             );
                         });
                     });
@@ -412,29 +429,29 @@ impl TVApp {
                 if fullscreen {
                     // 全屏：进度条 + 按钮作为半透明浮层盖在画面上，隐藏时视频保持满屏
                     if show_bars {
-                        let ov_h = 84.0;
+                        let ov_h = 88.0;
                         let ov_rect = egui::Rect::from_min_max(
                             egui::pos2(rect.min.x, rect.max.y - ov_h),
                             rect.max,
                         );
                         ui.painter()
-                            .rect_filled(ov_rect, 0.0, Color32::from_black_alpha(200));
+                            .rect_filled(ov_rect, 0.0, Color32::from_black_alpha(190));
 
                         // 进度条在浮层上部
                         let track_rect = egui::Rect::from_min_max(
                             egui::pos2(rect.min.x, rect.max.y - ov_h),
-                            egui::pos2(rect.max.x, rect.max.y - ov_h + 28.0),
+                            egui::pos2(rect.max.x, rect.max.y - ov_h + 30.0),
                         );
                         self.draw_progress_bar(ui, track_rect);
 
                         // 按钮行在浮层下部
                         let btn_rect = egui::Rect::from_min_max(
-                            egui::pos2(rect.min.x, rect.max.y - 50.0),
+                            egui::pos2(rect.min.x, rect.max.y - 54.0),
                             rect.max,
                         );
                         let mut btn_ui = ui.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(btn_rect.shrink2(egui::vec2(10.0, 3.0))),
+                                .max_rect(btn_rect.shrink2(egui::vec2(16.0, 4.0))),
                         );
                         self.player_controls_buttons(&mut btn_ui);
                     }
@@ -456,61 +473,69 @@ impl TVApp {
 
         // 整个 track_rect 都是可点击/拖拽区域
         let resp = ui.interact(track_rect, egui::Id::new("progress_bar"), egui::Sense::click_and_drag());
+        let hovered = resp.hovered() || resp.dragged();
 
-        // 底层：深灰背景（撑满 track_rect 宽度）
-        ui.painter().rect_filled(track_rect, 0.0, Color32::from_rgb(40, 40, 40));
+        // 细长的圆角进度条，居中在可交互区域内
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(track_rect.left() + 16.0, track_rect.center().y - 2.5),
+            egui::pos2(track_rect.right() - 16.0, track_rect.center().y + 2.5),
+        );
+        let bar_w = bar_rect.width().max(1.0);
+        ui.painter().rect_filled(bar_rect, 3.0, Color32::from_rgb(32, 46, 66));
 
-        // 中层：绿色缓存条（起点 0，终点 = 已缓存到的位置）
-        // 保证不小于播放进度，否则蓝条已过、绿条没跟上，中间会出现断层
         let play_ratio = (pos / dur).clamp(0.0, 1.0);
         let cache = self.player_overlay.cache_progress.clamp(0.0, 1.0).max(play_ratio);
         if cache > 0.0 {
-            let cache_w = track_rect.width() * cache as f32;
             let cache_rect = egui::Rect::from_min_max(
-                track_rect.min,
-                egui::pos2(track_rect.min.x + cache_w, track_rect.max.y),
+                bar_rect.min,
+                egui::pos2(bar_rect.min.x + bar_w * cache as f32, bar_rect.max.y),
             );
-            ui.painter().rect_filled(cache_rect, 0.0, Color32::from_rgb(80, 200, 80));
+            ui.painter()
+                .rect_filled(cache_rect, 3.0, Color32::from_rgba_unmultiplied(98, 182, 255, 90));
         }
-
-        // 上层：蓝色播放进度条（与背景同起点、同高、同宽度容器）
         if play_ratio > 0.0 {
-            let play_w = track_rect.width() * play_ratio as f32;
             let play_rect = egui::Rect::from_min_max(
-                track_rect.min,
-                egui::pos2(track_rect.min.x + play_w, track_rect.max.y),
+                bar_rect.min,
+                egui::pos2(bar_rect.min.x + bar_w * play_ratio as f32, bar_rect.max.y),
             );
-            ui.painter().rect_filled(play_rect, 0.0, Color32::from_rgb(30, 144, 255));
+            ui.painter().rect_filled(play_rect, 3.0, ACCENT);
         }
 
-        // 鼠标悬停时显示白色指示线 + 时间
-        if let Some(hover_pos) = resp.hover_pos() {
-            let x = hover_pos.x.clamp(track_rect.min.x, track_rect.max.x);
-            ui.painter().vline(x, track_rect.y_range(), egui::Stroke::new(1.5, Color32::WHITE));
+        // 播放位置圆点
+        let dot_x = bar_rect.min.x + bar_w * play_ratio as f32;
+        let dot_r = if hovered { 6.5 } else { 4.5 };
+        ui.painter()
+            .circle_filled(egui::pos2(dot_x, bar_rect.center().y), dot_r, Color32::WHITE);
 
-            // 计算悬停位置对应的时间并显示
-            let ratio = ((x - track_rect.min.x) / track_rect.width()).clamp(0.0, 1.0);
+        // 鼠标悬停时显示指示线与时间气泡
+        if let Some(hover_pos) = resp.hover_pos() {
+            let x = hover_pos.x.clamp(bar_rect.min.x, bar_rect.max.x);
+            let ratio = ((x - bar_rect.min.x) / bar_w).clamp(0.0, 1.0);
             let hover_time = dur * ratio as f64;
             let time_text = fmt_time(hover_time);
-
-            // 在指示线上方显示时间（避免超出屏幕边界）
-            let text_pos = egui::pos2(
+            ui.painter().vline(
                 x,
-                track_rect.min.y - 8.0,
+                (bar_rect.top() - 4.0)..=(bar_rect.bottom() + 4.0),
+                egui::Stroke::new(1.5, Color32::WHITE),
             );
-            ui.painter().text(
-                text_pos,
-                egui::Align2::CENTER_BOTTOM,
-                &time_text,
-                egui::FontId::proportional(14.0),
-                Color32::WHITE,
+            let text_pos = egui::pos2(x, bar_rect.top() - 8.0);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(time_text.clone(), egui::FontId::proportional(12.5), TEXT);
+            let bubble = egui::Rect::from_center_size(
+                text_pos - egui::vec2(0.0, galley.size().y * 0.5 + 4.0),
+                galley.size() + egui::vec2(14.0, 8.0),
             );
+            ui.painter()
+                .rect_filled(bubble, 7.0, Color32::from_rgba_unmultiplied(12, 20, 34, 230));
+            ui.painter()
+                .text(bubble.center(), egui::Align2::CENTER_CENTER, &time_text, egui::FontId::proportional(12.5), TEXT);
         }
 
         // 点击/拖拽 seek
         if resp.drag_stopped() || resp.clicked() || resp.dragged() {
             if let Some(click_pos) = resp.interact_pointer_pos() {
-                let ratio = ((click_pos.x - track_rect.min.x) / track_rect.width()).clamp(0.0, 1.0);
+                let ratio = ((click_pos.x - bar_rect.min.x) / bar_w).clamp(0.0, 1.0);
                 let seek_to = dur * ratio as f64;
                 if let Some(p) = self.internal.as_ref() {
                     p.seek_absolute(seek_to);
@@ -555,19 +580,9 @@ impl TVApp {
         let dur = self.player_overlay.duration.max(0.001);
         let pos = self.player_overlay.position.clamp(0.0, dur);
 
+        ui.spacing_mut().item_spacing.x = 10.0;
         ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("← 返回").color(ACCENT)).fill(CARD))
-                .clicked()
-            {
-                self.stop_internal_player();
-                return;
-            }
-
-            if ui
-                .add(egui::Button::new(RichText::new("⏪ 10s").color(TEXT)).fill(CARD))
-                .clicked()
-            {
+            if theme::button(ui, "⏪ 10s", theme::ButtonKind::Ghost).clicked() {
                 self.seek_internal_relative(-10.0);
             }
 
@@ -578,10 +593,7 @@ impl TVApp {
             } else {
                 "⏸ 暂停"
             };
-            if ui
-                .add(egui::Button::new(RichText::new(play_label).color(ACCENT)).fill(CARD))
-                .clicked()
-            {
+            if theme::button(ui, play_label, theme::ButtonKind::Primary).clicked() {
                 if has_error {
                     self.restart_internal_player();
                 } else {
@@ -589,13 +601,11 @@ impl TVApp {
                 }
             }
 
-            if ui
-                .add(egui::Button::new(RichText::new("10s ⏩").color(TEXT)).fill(CARD))
-                .clicked()
-            {
+            if theme::button(ui, "10s ⏩", theme::ButtonKind::Ghost).clicked() {
                 self.seek_internal_relative(10.0);
             }
 
+            ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
                     "{} / {}",
@@ -607,11 +617,12 @@ impl TVApp {
                     }
                 ))
                 .color(TEXT_DIM)
-                .size(12.0),
+                .size(12.5),
             );
 
             // 水平音量滑块
-            ui.label(RichText::new("🔊").color(TEXT_DIM).size(14.0));
+            ui.add_space(6.0);
+            ui.label(RichText::new("音量").color(TEXT_DIM).size(12.0));
             let mut vol = self.player_overlay.volume as f32;
             if ui
                 .add(egui::Slider::new(&mut vol, 0.0..=100.0).show_value(false))
@@ -625,14 +636,13 @@ impl TVApp {
                 }
             }
 
-            // 全屏切换
-            let fs_label = if self.player_overlay.fullscreen { "⛶ 退出" } else { "⛶ 全屏" };
-            if ui
-                .add(egui::Button::new(RichText::new(fs_label).color(ACCENT)).fill(CARD))
-                .clicked()
-            {
-                self.toggle_fullscreen(ui.ctx());
-            }
+            // 全屏切换（靠右）
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let fs_label = if self.player_overlay.fullscreen { "⛶ 退出全屏" } else { "⛶ 全屏" };
+                if theme::button(ui, fs_label, theme::ButtonKind::Soft).clicked() {
+                    self.toggle_fullscreen(ui.ctx());
+                }
+            });
         });
     }
 

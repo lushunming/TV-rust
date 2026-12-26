@@ -2,8 +2,8 @@
 
 use crate::app::{Screen, TVApp};
 use crate::core::models::{Filter, Type, Vod};
-use crate::theme::{ACCENT, CARD, TEXT, TEXT_DIM};
-use egui::{Align2, Color32, Pos2, Rect, RichText, ScrollArea, Sense, Vec2};
+use crate::theme::{self, ACCENT, BORDER, BORDER_SOFT, CARD, GOLD, INPUT_BG, TEXT, TEXT_DIM, TEXT_FAINT};
+use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Vec2};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -26,6 +26,8 @@ pub struct HomeState {
     pub no_more: bool,
     /// 站源下拉框内部的搜索词（不持久化）
     pub site_filter: String,
+    /// 筛选面板是否展开
+    pub filter_open: bool,
 }
 
 impl HomeState {
@@ -43,14 +45,20 @@ impl HomeState {
         self.loading_more = false;
         self.no_more = false;
         self.site_filter.clear();
+        self.filter_open = false;
     }
 }
 
 impl TVApp {
     pub fn ui_home(&mut self, ctx: &egui::Context) {
         self.tick_hot_prompt(ctx);
-        egui::TopBottomPanel::top("home_sites").show(ctx, |ui| {
-            ui.add_space(8.0);
+        egui::TopBottomPanel::top("home_sites")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let Some(config) = self.config.clone() else {
                     ui.label(RichText::new("请先在设置页添加并加载配置").color(TEXT_DIM));
@@ -58,7 +66,7 @@ impl TVApp {
                     return;
                 };
 
-                ui.label(RichText::new("站源").color(TEXT_DIM).size(13.0));
+                ui.label(RichText::new("站源").color(TEXT_DIM).size(12.5));
 
                 let current = self
                     .home
@@ -91,6 +99,7 @@ impl TVApp {
                         let needle = self.home.site_filter.trim().to_lowercase();
                         let mut shown = 0usize;
                         egui::ScrollArea::vertical()
+                            .id_salt("site_combo_scroll")
                             .max_height(320.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
@@ -133,11 +142,11 @@ impl TVApp {
                 if let Some(site) = config.sites.iter().find(|s| Some(s.key.as_str()) == self.home.site_key.as_deref()) {
                     let kind = site.api.trim_start_matches("csp_").to_string();
                     if !kind.is_empty() {
-                        ui.label(RichText::new(kind).color(TEXT_DIM).size(12.0));
+                        ui.label(RichText::new(kind).color(TEXT_FAINT).size(12.0));
                     }
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 if self.hot_prompt_pill(ui).clicked() {
                     self.screen = Screen::Search;
                 }
@@ -145,30 +154,32 @@ impl TVApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} 个站点", config.sites.len()))
-                            .color(TEXT_DIM)
+                            .color(TEXT_FAINT)
                             .size(12.0),
                     );
                 });
             });
-            ui.add_space(6.0);
         });
 
         let mut clicked_type: Option<usize> = None;
-        egui::TopBottomPanel::top("home_types").show(ctx, |ui| {
-            ui.add_space(2.0);
-            ScrollArea::horizontal().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, t) in self.home.types.iter().enumerate() {
-                        let selected = self.home.selected_type == i;
-                        let label = RichText::new(&t.type_name).color(if selected { ACCENT } else { TEXT_DIM });
-                        if ui.add(egui::Button::new(label).fill(Color32::TRANSPARENT)).clicked() {
-                            clicked_type = Some(i);
+        egui::TopBottomPanel::top("home_types")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(20, 4)),
+            )
+            .show(ctx, |ui| {
+                ScrollArea::horizontal().id_salt("home_types_scroll").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, t) in self.home.types.iter().enumerate() {
+                            let selected = self.home.selected_type == i;
+                            if theme::chip(ui, &t.type_name, selected).clicked() {
+                                clicked_type = Some(i);
+                            }
                         }
-                    }
+                    });
                 });
             });
-            ui.add_space(2.0);
-        });
         if let Some(i) = clicked_type {
             self.select_category(i);
         }
@@ -182,55 +193,95 @@ impl TVApp {
             .unwrap_or_default();
         let filters = self.home.filters.get(&active_tid).cloned().unwrap_or_default();
         if !filters.is_empty() {
-            egui::TopBottomPanel::top("home_filters").show(ctx, |ui| {
-                egui::CollapsingHeader::new(RichText::new("筛选").color(TEXT_DIM))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for f in &filters {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(f.name.clone().unwrap_or_default()).color(TEXT_DIM).size(12.0));
-                                for v in &f.value {
-                                    let key = f.key.clone().unwrap_or_default();
-                                    let selected = self.home.choice.get(&key).map(|c| c == &v.v.clone().unwrap_or_default()).unwrap_or(false);
-                                    let label = RichText::new(v.n.clone().unwrap_or_default()).color(if selected { ACCENT } else { TEXT });
-                                    if ui.add(egui::Button::new(label).fill(Color32::TRANSPARENT)).clicked() {
-                                        if selected {
-                                            self.home.choice.remove(&key);
-                                        } else {
-                                            self.home.choice.insert(key.clone(), v.v.clone().unwrap_or_default());
+            egui::TopBottomPanel::top("home_filters")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(egui::Margin::symmetric(20, 2)),
+                )
+                .show(ctx, |ui| {
+                    let arrow = if self.home.filter_open { "▾ 收起筛选" } else { "▸ 筛选" };
+                    if theme::button(ui, arrow, theme::ButtonKind::Ghost).clicked() {
+                        self.home.filter_open = !self.home.filter_open;
+                    }
+                    if self.home.filter_open {
+                        ui.add_space(4.0);
+                        theme::card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for f in &filters {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(f.name.clone().unwrap_or_default())
+                                            .color(TEXT_DIM)
+                                            .size(12.0),
+                                    );
+                                    for v in &f.value {
+                                        let key = f.key.clone().unwrap_or_default();
+                                        let val = v.v.clone().unwrap_or_default();
+                                        let selected = self
+                                            .home
+                                            .choice
+                                            .get(&key)
+                                            .map(|c| c == &val)
+                                            .unwrap_or(false);
+                                        if theme::chip(ui, &v.n.clone().unwrap_or_default(), selected).clicked() {
+                                            if selected {
+                                                self.home.choice.remove(&key);
+                                            } else {
+                                                self.home.choice.insert(key.clone(), val);
+                                            }
+                                            self.select_category(self.home.selected_type);
                                         }
-                                        self.select_category(self.home.selected_type);
                                     }
-                                }
-                            });
-                        }
-                    });
-            });
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.home.loading && self.home.vods.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.add(egui::Spinner::new().size(32.0));
-                    ui.label(RichText::new("加载中…").color(TEXT_DIM));
-                });
-                return;
-            }
-            let vods = self.home.vods.clone();
-            if vods.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("暂无内容").color(TEXT_DIM));
-                });
-                return;
-            }
-            let mut want_more = false;
-            ScrollArea::vertical().auto_shrink(false).show_viewport(ui, |ui, viewport| {
-                let cell_w = 150.0;
-                let gap = 10.0;
-                let cols = ((ui.available_width() / (cell_w + gap)).floor() as usize).max(1);
-                let site_key = self.home.site_key.clone().unwrap_or_default();
-                let chunks: Vec<&[Vod]> = vods.chunks(cols).collect();
-                egui::Grid::new("home_grid").spacing([gap as f32, 14.0]).show(ui, |ui| {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
+            .show(ctx, |ui| {
+                theme::paint_backdrop(ui);
+                if self.home.loading && self.home.vods.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add(egui::Spinner::new().size(30.0));
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("正在加载内容…").color(TEXT_DIM));
+                        });
+                    });
+                    return;
+                }
+                let vods = self.home.vods.clone();
+                if vods.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("✦").color(TEXT_FAINT).size(34.0));
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("暂无内容").color(TEXT_DIM).size(15.0));
+                        });
+                    });
+                    return;
+                }
+                let mut want_more = false;
+                ScrollArea::vertical()
+                    .id_salt("home_scroll")
+                    .auto_shrink(false)
+                    .show_viewport(ui, |ui, viewport| {
+                    let cell_w = 154.0;
+                    let gap = 14.0;
+                    let cols = ((ui.available_width() / (cell_w + gap)).floor() as usize).max(1);
+                    let site_key = self.home.site_key.clone().unwrap_or_default();
+                    let chunks: Vec<&[Vod]> = vods.chunks(cols).collect();
+                    egui::Grid::new("home_grid").spacing([gap as f32, 20.0]).show(ui, |ui| {
                     for chunk in chunks {
                         for vod in chunk {
                             ui.vertical(|ui| {
@@ -274,10 +325,10 @@ impl TVApp {
                 }
             });
 
-            if want_more {
-                self.load_more_category();
-            }
-        });
+                if want_more {
+                    self.load_more_category();
+                }
+            });
     }
 
     /// 首页顶栏搜索框：轮播热搜标题作为提示（对齐原项目 `searchBarPrompt()`）
@@ -286,36 +337,44 @@ impl TVApp {
         let text = if has_prompt {
             self.hot.prompt.clone()
         } else {
-            "搜索影规剧、综艺、动漫…".to_string()
+            "搜索影视剧、综艺、动漫…".to_string()
         };
-        let width = (ui.available_width() * 0.4).clamp(200.0, 340.0);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+        let width = (ui.available_width() * 0.42).clamp(240.0, 420.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+        let hovered = resp.hovered();
         let painter = ui.painter_at(rect);
 
-        if resp.hovered() {
-            painter.rect_filled(rect.expand(1.0), 16.0, ACCENT.gamma_multiply(0.55));
-        }
-        painter.rect_filled(rect, 15.0, CARD);
-
-        painter.text(
-            Pos2::new(rect.left() + 14.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            truncate_chars(&text, 18),
-            egui::FontId::proportional(13.0),
-            if has_prompt { TEXT } else { TEXT_DIM },
+        let fill = if hovered { theme::CARD_HOVER } else { INPUT_BG };
+        let stroke = Stroke::new(
+            1.0,
+            if hovered {
+                Color32::from_rgba_unmultiplied(98, 182, 255, 130)
+            } else {
+                BORDER
+            },
         );
-        // 放大镜图标用矢量绘制，避免中文字体缺少 🔍 时出现豆腐块
-        let icon_center = Pos2::new(rect.right() - 18.0, rect.center().y);
-        let stroke = egui::Stroke::new(1.5_f32, ACCENT);
-        painter.circle_stroke(icon_center, 4.5, stroke);
+        painter.rect(rect, 17.0, fill, stroke, StrokeKind::Inside);
+
+        // 放大镜图标用矢量绘制，避免字体缺字
+        let icon_center = Pos2::new(rect.left() + 18.0, rect.center().y);
+        let icon_stroke = Stroke::new(1.5_f32, if hovered { ACCENT } else { TEXT_DIM });
+        painter.circle_stroke(icon_center, 4.2, icon_stroke);
         painter.line_segment(
             [
-                Pos2::new(icon_center.x + 3.2, icon_center.y + 3.2),
-                Pos2::new(icon_center.x + 7.0, icon_center.y + 7.0),
+                Pos2::new(icon_center.x + 3.0, icon_center.y + 3.0),
+                Pos2::new(icon_center.x + 6.5, icon_center.y + 6.5),
             ],
-            stroke,
+            icon_stroke,
         );
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+
+        painter.text(
+            Pos2::new(rect.left() + 36.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            truncate_chars(&text, 20),
+            FontId::proportional(13.0),
+            if has_prompt { TEXT } else { TEXT_DIM },
+        );
+        resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
     /// 热搜轮播：首条 1.5s 后开始，每 2s 换一条（与原 Kotlin 实现同节奏）
@@ -352,56 +411,86 @@ impl TVApp {
         site_key: &str,
     ) -> egui::Response {
         let pic_h = w * 1.42;
-        let text_h = 24.0 + 20.0;
+        let text_h = 46.0;
         let size = Vec2::new(w, pic_h + text_h);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let hovered = resp.hovered();
         let painter = ui.painter_at(rect);
 
         let pic_rect = Rect::from_min_size(rect.min, Vec2::new(w, pic_h));
-        if resp.hovered() {
-            painter.rect_filled(pic_rect.expand(2.0), 6.0, ACCENT.gamma_multiply(0.15));
-        }
+        // 卡片底与柔和描边
+        painter.rect(
+            pic_rect,
+            10.0,
+            if hovered { theme::CARD_HOVER } else { CARD },
+            Stroke::new(1.0, BORDER_SOFT),
+            StrokeKind::Inside,
+        );
 
         let tex = if pic.is_empty() { None } else { self.poster_texture(pic, site_key) };
         match tex {
             Some(h) => {
-                painter.image(
-                    h.id(),
-                    pic_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
+                let inner = pic_rect.shrink(1.0);
+                ui.put(
+                    inner,
+                    egui::Image::new(egui::load::SizedTexture::new(h.id(), inner.size()))
+                        .corner_radius(10)
+                        .fit_to_exact_size(inner.size()),
                 );
             }
             None => {
-                painter.rect_filled(pic_rect, 6.0, CARD);
                 painter.text(
                     pic_rect.center(),
                     Align2::CENTER_CENTER,
-                    "🎬",
-                    egui::FontId::proportional(26.0),
-                    TEXT_DIM,
+                    "▶",
+                    FontId::proportional(28.0),
+                    TEXT_FAINT,
                 );
             }
         }
-        if !remarks.is_empty() {
-            let badge = painter.text(
-                Pos2::new(pic_rect.right() - 4.0, pic_rect.bottom() - 4.0),
-                Align2::RIGHT_BOTTOM,
-                remarks,
-                egui::FontId::proportional(12.0),
-                Color32::from_rgb(255, 200, 90),
+        if hovered {
+            painter.rect_stroke(
+                pic_rect.expand(1.0),
+                11.0,
+                Stroke::new(1.5, Color32::from_rgba_unmultiplied(98, 182, 255, 190)),
+                StrokeKind::Inside,
             );
-            let _ = badge;
+            painter.rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(w, pic_h)),
+                10.0,
+                Color32::from_rgba_unmultiplied(98, 182, 255, 10),
+            );
         }
 
-        let name_display = truncate_chars(name, 9);
+        if !remarks.is_empty() {
+            let font = FontId::proportional(11.0);
+            let text_w = painter
+                .layout_no_wrap(remarks.to_owned(), font.clone(), GOLD)
+                .size()
+                .x;
+            let badge_w = (text_w + 14.0).min(w - 16.0);
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(pic_rect.right() - badge_w - 7.0, pic_rect.top() + 7.0),
+                Vec2::new(badge_w, 22.0),
+            );
+            painter.rect_filled(badge_rect, 6.0, Color32::from_rgba_unmultiplied(8, 13, 22, 205));
+            painter.text(badge_rect.center(), Align2::CENTER_CENTER, remarks, font, GOLD);
+        }
+
+        let name_display = truncate_chars(name, 10);
         painter.text(
-            Pos2::new(rect.min.x, pic_rect.bottom() + 6.0),
+            Pos2::new(rect.min.x + 2.0, pic_rect.bottom() + 9.0),
             Align2::LEFT_TOP,
             name_display,
-            egui::FontId::proportional(15.0),
-            TEXT,
+            FontId::proportional(14.5),
+            if hovered { ACCENT } else { TEXT },
         );
+        let resp = if hovered {
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(RichText::new(name).color(TEXT))
+        } else {
+            resp
+        };
         resp
     }
 }

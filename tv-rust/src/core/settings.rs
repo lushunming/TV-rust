@@ -17,8 +17,6 @@ pub struct Settings {
     pub java_path: String,
     /// spider-host fat jar 路径
     pub host_jar: Option<String>,
-    /// 每批搜索的站点数
-    pub search_batch: usize,
     /// 宿主 JVM 最大堆（MB）
     pub host_memory_mb: u32,
     /// 上次使用的站源 key（重启后恢复，避免总是回到配置里的第一个站）
@@ -35,7 +33,6 @@ impl Default for Settings {
             player_path: String::new(),
             java_path: "java".into(),
             host_jar: None,
-            search_batch: 2,
             // JDK 25（LTS）下 G1 + 字符串去重让同样负载的堆占用更可控，512m 足够跑爬虫宿主
             host_memory_mb: 512,
             last_site_key: None,
@@ -139,6 +136,37 @@ pub fn resolve_java(configured: &str) -> String {
         }
     }
     "java".to_string()
+}
+
+/// 解析 `java -version` 输出中的 Java 主版本号
+fn parse_java_major_version(version_line: &str) -> Option<u32> {
+    let start = version_line.find('"')? + 1;
+    let rest = &version_line[start..];
+    let end = rest.find('"')?;
+    let ver = &rest[..end];
+    let mut parts = ver.split('.');
+    let first = parts.next()?;
+    if first == "1" {
+        parts.next()?.parse().ok()
+    } else {
+        first.parse().ok()
+    }
+}
+
+/// 检测指定 java 可执行文件的主版本号（`java -version` 写到 stderr）
+pub fn java_major_version(java: &str) -> Option<u32> {
+    let mut cmd = std::process::Command::new(java);
+    cmd.arg("-version");
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    parse_java_major_version(text.lines().next().unwrap_or(""))
 }
 
 /// 自动探测 spider-host fat jar
@@ -350,5 +378,13 @@ mod bundle_dir_tests {
         let exe_dir = appdir.join("bin");
         let dirs = bundle_dirs_from(Some(&exe_dir), Some(Path::new("/tmp/.mount_TVRust")));
         assert!(dirs.contains(&PathBuf::from("/tmp/.mount_TVRust/usr/lib/TVRust")));
+    }
+
+    #[test]
+    fn parses_java_major_versions() {
+        assert_eq!(parse_java_major_version("openjdk version \"25.0.3\" 2026-04-21 LTS"), Some(25));
+        assert_eq!(parse_java_major_version("openjdk version \"21.0.1\" 2023-10-17 LTS"), Some(21));
+        assert_eq!(parse_java_major_version("java version \"1.8.0_402\""), Some(8));
+        assert_eq!(parse_java_major_version("invalid"), None);
     }
 }
