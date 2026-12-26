@@ -133,6 +133,8 @@ pub struct TVApp {
     pub last_esc: Option<std::time::Instant>,
     /// 内置播放器组件（libmpv）的按需下载安装器
     pub libmpv_installer: crate::core::libmpv_install::LibMpvInstaller,
+    /// 应用自更新管理器
+    pub updater: crate::core::updater::UpdateManager,
 }
 
 impl TVApp {
@@ -147,10 +149,12 @@ impl TVApp {
                 player_path_edit: settings.player_path.clone(),
                 java_path_edit: settings.java_path.clone(),
                 host_jar_edit: settings.host_jar.clone().unwrap_or_default(),
+                update_url_edit: settings.update_feed_url.clone(),
                 ..Default::default()
             },
             settings,
             libmpv_installer: crate::core::libmpv_install::LibMpvInstaller::new(),
+            updater: crate::core::updater::UpdateManager::new(),
             host: None,
             host_status: HostStatus::Starting,
             proxy_base: None,
@@ -183,6 +187,10 @@ impl TVApp {
         app.settings_page.host_jar_edit = app.settings.host_jar.clone().unwrap_or_default();
         app.start_host();
         app.load_hot();
+        if app.settings.update_auto_check && !app.settings.update_feed_url.trim().is_empty() {
+            let feed = app.settings.update_feed_url.clone();
+            app.updater.check(feed, &cc.egui_ctx, true);
+        }
         app
     }
 
@@ -655,9 +663,65 @@ impl TVApp {
         };
         let jar = self.settings_page.host_jar_edit.trim().to_string();
         self.settings.host_jar = if jar.is_empty() { None } else { Some(jar) };
+        self.settings.update_feed_url = self.settings_page.update_url_edit.trim().to_string();
         self.settings.save();
         self.settings_page.dirty = false;
         self.toast("设置已保存");
+    }
+
+    /// 安装已下载好的更新
+    /// - Windows：关闭应用与后台进程，由等待脚本在进程退出后启动 EXE 安装程序
+    /// - Ubuntu/Linux：打开 DEB 安装包（系统安装器 / PolicyKit），安装完成后需要手动重启
+    pub fn install_update_and_exit(&mut self, ctx: &egui::Context) {
+        let Some((version, installer, kind)) = self.updater.ready_info() else {
+            return;
+        };
+        match kind {
+            crate::core::updater::InstallerKind::Exe => {
+                self.settings.save();
+                // 先释放内置播放器与爬虫宿主占用的文件和端口
+                if let Some(mut p) = self.internal.take() {
+                    p.stop();
+                }
+                self.player_overlay = crate::screens::player::PlayerOverlay::default();
+                if let Some(h) = &self.host {
+                    h.shutdown();
+                }
+                self.host = None;
+                match crate::core::updater::launch_installer(&installer, kind) {
+                    Ok(()) => {
+                        crate::core::log::info(format!(
+                            "updater: 已启动 {} 安装程序，准备退出应用安装 v{version}",
+                            kind.label()
+                        ));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        crate::core::log::error(format!("启动安装程序失败: {e:#}"));
+                        self.toast(format!("启动安装程序失败: {e:#}"));
+                    }
+                }
+            }
+            crate::core::updater::InstallerKind::Deb => {
+                self.settings.save();
+                match crate::core::updater::launch_installer(&installer, kind) {
+                    Ok(()) => {
+                        crate::core::log::info(format!(
+                            "updater: 已打开 {} 安装包 -> {}",
+                            kind.label(),
+                            installer.display()
+                        ));
+                        self.toast(format!(
+                            "已打开 v{version} 的 DEB 安装程序，安装完成后请手动重启应用"
+                        ));
+                    }
+                    Err(e) => {
+                        crate::core::log::error(format!("打开 DEB 安装包失败: {e:#}"));
+                        self.toast(format!("打开安装包失败: {e:#}"));
+                    }
+                }
+            }
+        }
     }
 
     // ---------- 通用 ----------
@@ -1019,6 +1083,11 @@ impl TVApp {
                         if theme::button(ui, "↻ 重新加载配置", theme::ButtonKind::Ghost).clicked() {
                             self.request_load_config();
                         }
+                        if let Some(notice) = self.updater.notice() {
+                            if theme::button(ui, &notice, theme::ButtonKind::Soft).clicked() {
+                                self.screen = Screen::Settings;
+                            }
+                        }
                         ui.add_space(2.0);
                         match &self.host_status {
                             HostStatus::Starting => {
@@ -1096,6 +1165,7 @@ impl eframe::App for TVApp {
         self.process_events();
         // 抽千 libmpv 下载器回传的状态（进度/完成/失败）
         self.libmpv_installer.poll();
+        self.updater.poll();
 
         // 内置播放层：接管整个窗口，避免爬虫/详情页在播放时还在后台刷新
         if self.player_overlay.visible {

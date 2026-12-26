@@ -1,13 +1,16 @@
 name: package
 
 # 两平台产物：每个平台在自己的 runner 上编译 + jlink（jlink 不能交叉生成运行时），
-# 再由 cargo-packager 额外产出安装包：Windows = NSIS setup.exe，Linux = .deb + .AppImage。
+# 发布产物只保留安装包：Windows = NSIS setup.exe，Ubuntu = .deb（不再上传便携压缩包）。
+# 客户端自更新下载安装包：Windows 下载 exe，Ubuntu 下载 deb，其他平台打开 Release 页面。
 # macOS 暂不发布：没有 Developer ID 证书就无法签名/公证，出包会被 Gatekeeper 拦下，
 # 体感上等于发了个装不上的包；等签名链路具备后再加回来（packaging/package-macos.sh 保留备用）。
 # 触发方式：
-#   - 推 tag（v*）        → 构建并发布 GitHub Release
+#   - 推 tag（v*）        → 构建并发布 GitHub Release（同时生成自更新清单 latest.json）
 #   - workflow_dispatch  → 填 tag 则重新构建并发布/更新那个 Release（不用重新打 tag）；
 #                          留空则只构建并上传 artifacts（用于验证打包链路）
+#
+# 自更新清单只包含下载地址与文件大小，不做哈希/签名校验，无需额外配置 Secrets。
 on:
   workflow_dispatch:
     inputs:
@@ -65,14 +68,11 @@ jobs:
           - os: windows-latest
             artifact: TVRust-win-x64
             paths: |
-              dist/TVRust-*-win-x64.zip
               dist/packager/*.exe
           - os: ubuntu-22.04      # 较老 glibc，兼容性更好
             artifact: TVRust-linux-x64
             paths: |
-              dist/TVRust-*-linux-x86_64.tar.gz
               dist/packager/*.deb
-              dist/packager/*.AppImage
 
     runs-on: ${{ matrix.os }}
 
@@ -149,27 +149,14 @@ jobs:
         shell: pwsh
         run: ./packaging/packager.ps1 -SkipPortable
 
-      - name: Installer (Linux, deb + AppImage)
+      - name: Installer (Ubuntu, deb)
         if: runner.os == 'Linux'
         env:
           SKIP_PORTABLE: "1"
-          FORMATS: deb,appimage
+          FORMATS: deb
         run: |
           chmod +x packaging/packager.sh
           ./packaging/packager.sh
-
-      # AppImage 里内置了 jlink 运行时，linuxdeploy 会遍历并可能改写 AppDir 内的二进制。
-      # 解包后直接跑一次 java，确认排除 JDK 库之后运行时还能用（--appimage-extract 不需要 FUSE）。
-      - name: Smoke test AppImage (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          appimg="$(ls dist/packager/*.AppImage | head -n1)"
-          chmod +x "$appimg"
-          rm -rf squashfs-root
-          "$appimg" --appimage-extract >/dev/null
-          test -f squashfs-root/usr/lib/TVRust/spider-host-all.jar
-          squashfs-root/usr/lib/TVRust/runtime/bin/java -version
 
       - uses: actions/upload-artifact@v4
         with:
@@ -190,28 +177,61 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # upload-artifact 以「所有文件的公共父目录」为根，所以产物会带着 dist/ 与
-      # dist/packager/ 的层级回来。这里统一抽到 release-assets/，避免发布时用
-      # dist/* 只匹配到顶层 zip，把 deb / AppImage / setup.exe 静默漏掉。
+      # upload-artifact 可能带回 dist/packager 层级；统一抽到 release-assets/。
+      # 只发布安装包：Windows setup.exe + Ubuntu deb（不再发布便携压缩包）。
       - name: Collect release assets
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          find dist -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) \
+          find dist -type f \( -name '*.exe' -o -name '*.deb' \) \
             -exec cp -v {} release-assets/ \;
           ls -lh release-assets
+
+      # 生成多平台自更新清单（客户端默认拉取 releases/latest/download/latest.json）
+      - name: Generate self-update manifest (latest.json)
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+          TAG: ${{ needs.setup.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          exe="$(find release-assets -maxdepth 1 -name '*.exe' -print -quit)"
+          deb="$(find release-assets -maxdepth 1 -name '*.deb' -print -quit)"
+          if [ -z "$exe" ] || [ -z "$deb" ]; then
+            echo "::error::缺少安装包：exe=$exe deb=$deb"
+            exit 1
+          fi
+          make_asset() {
+            local file="$1" size url
+            size="$(stat -c%s "$file")"
+            url="https://github.com/${REPO}/releases/download/${TAG}/$(basename "$file")"
+            jq -n --arg url "$url" --argjson size "$size" '{url: $url, size: $size}'
+          }
+          win_asset="$(make_asset "$exe")"
+          linux_asset="$(make_asset "$deb")"
+          page_url="https://github.com/${REPO}/releases/tag/${TAG}"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "Release ${TAG}" \
+            --arg page_url "$page_url" \
+            --argjson windows "$win_asset" \
+            --argjson linux "$linux_asset" \
+            '{version: $version, notes: $notes, page_url: $page_url, assets: {"windows-x64": $windows, "linux-x64": $linux}}' \
+            > release-assets/latest.json
+          cat release-assets/latest.json
 
       # 缺任何一种就显式报错，不再出现“发布成功但少几个平台包”的情况
       - name: Check release assets
         run: |
           set -euo pipefail
-          for pat in '*.zip' '*.tar.gz' '*.exe' '*.deb' '*.AppImage'; do
+          for pat in '*.exe' '*.deb' 'latest.json'; do
             if ! compgen -G "release-assets/$pat" >/dev/null; then
               echo "::error::release-assets 缺少 $pat，对应平台的构建/封装步骤可能被跳过或失败了"
               exit 1
             fi
           done
-          echo "OK: zip / tar.gz / setup.exe / deb / AppImage 均已就绪"
+          jq -e '.version and .page_url and .assets["windows-x64"].url and .assets["linux-x64"].url' release-assets/latest.json >/dev/null
+          echo "OK: setup.exe / deb / latest.json 均已就绪"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

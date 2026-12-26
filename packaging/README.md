@@ -236,6 +236,59 @@ cargo-packager 在 CI 里用 `cargo install cargo-packager --locked --version 0.
 并用 `actions/cache` 缓存 `~/.cargo/bin/cargo-packager*`；NSIS / linuxdeploy 由 cargo-packager
 在构建时自动下载（linuxdeploy 以 `--appimage-extract-and-run` 运行，runner 不需要 FUSE）。
 
+## 自更新发布
+
+应用内「设置 → 软件更新」支持检查更新、下载进度（不做哈希/签名校验）：
+
+- **Windows**：下载 NSIS `.exe` 安装包，校验后退出应用并运行安装程序；
+- **Ubuntu**：下载 `.deb` 安装包，校验后调用系统安装器打开（安装完成后手动重启）；
+- **其他平台**：打开 GitHub Release 发布页手动下载。
+
+默认更新清单地址：
+`https://github.com/lushunming/TV-rust/releases/latest/download/latest.json`，也可在设置页修改。
+清单格式（按平台区分安装包）：
+
+```json
+{
+  "version": "1.0.2",
+  "notes": "更新说明",
+  "page_url": "https://github.com/lushunming/TV-rust/releases/tag/v1.0.2",
+  "assets": {
+    "windows-x64": { "url": ".../TVRust_1.0.2_x64-setup.exe", "size": 123 },
+    "linux-x64": { "url": ".../TVRust_1.0.2_amd64.deb", "size": 123 }
+  }
+}
+```
+
+发布新版本时：
+
+1. 打出安装包：Windows 用 `packaging\packager.ps1` 出 `TVRust_<ver>_x64-setup.exe`，Ubuntu 用 `packaging/packager.sh`（`FORMATS=deb`）出 `TVRust_<ver>_amd64.deb`；
+2. 用私钥生成 `latest.json`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\make-update-manifest.ps1 `
+  -WindowsExe dist\packager\TVRust_1.0.2_x64-setup.exe `
+  -UbuntuDeb dist\packager\TVRust_1.0.2_amd64.deb `
+  -BaseUrl https://github.com/lushunming/TV-rust/releases/download/v1.0.2 `
+  -PageUrl https://github.com/lushunming/TV-rust/releases/tag/v1.0.2 `
+  -Notes "本次更新说明" `
+  -Out dist\latest.json
+```
+
+3. 把 `.exe`、`.deb` 与 `latest.json` 一起上传到对应的 GitHub Release。
+
+更新安装包缓存位于 `%AppData%\TV-Multiplatform\cache\updates\v<版本>\`。
+
+### CI 自动发布（GitHub Actions）
+
+`.github/workflows/package.yml` 在推送 `v*` tag（或手动填写 tag）时会自动：
+
+1. 构建 Windows NSIS `setup.exe` 与 Ubuntu `.deb`（不再发布便携压缩包）；
+2. 在 release job 中为 exe / deb 生成 `assets` 映射（只包含下载地址与文件大小）；
+3. 将 `setup.exe` / `.deb` / `latest.json` 一起上传到 GitHub Release。
+
+无需额外配置 Secrets。
+
 ## 数据目录
 
 | 平台 | 位置 |

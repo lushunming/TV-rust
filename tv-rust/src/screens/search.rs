@@ -211,8 +211,6 @@ impl TVApp {
                                 ui.add_space(10.0);
                                 ui.label(RichText::new("正在搜索各站点…").color(TEXT_DIM).size(15.0));
                             } else {
-                                ui.label(RichText::new("✦").color(TEXT_FAINT).size(34.0));
-                                ui.add_space(8.0);
                                 ui.label(RichText::new("未找到相关内容").color(TEXT_DIM).size(15.0));
                                 ui.add_space(4.0);
                                 ui.label(RichText::new("换个关键词试试").color(TEXT_FAINT).size(12.5));

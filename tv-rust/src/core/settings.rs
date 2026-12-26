@@ -23,6 +23,10 @@ pub struct Settings {
     pub last_site_key: Option<String>,
     /// 内置播放器默认音量 0-100
     pub internal_volume: u8,
+    /// 自更新清单地址（latest.json）
+    pub update_feed_url: String,
+    /// 启动时自动检查更新
+    pub update_auto_check: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +41,8 @@ impl Default for Settings {
             host_memory_mb: 512,
             last_site_key: None,
             internal_volume: 100,
+            update_feed_url: crate::core::updater::DEFAULT_UPDATE_FEED.to_string(),
+            update_auto_check: true,
         }
     }
 }

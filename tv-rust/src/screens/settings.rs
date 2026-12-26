@@ -1,6 +1,7 @@
 //! 设置页：配置源管理 + 播放器配置 + 宿主(spider-host)配置
 
 use crate::app::TVApp;
+use crate::core::updater::{InstallerKind, UpdateState};
 use crate::theme::{self, ACCENT, DANGER, TEXT, TEXT_DIM, TEXT_FAINT};
 use egui::{RichText, ScrollArea, Stroke};
 
@@ -10,6 +11,7 @@ pub struct SettingsPageState {
     pub player_path_edit: String,
     pub java_path_edit: String,
     pub host_jar_edit: String,
+    pub update_url_edit: String,
     pub detected: Vec<crate::core::settings::DetectedPlayer>,
     pub dirty: bool,
 }
@@ -389,6 +391,302 @@ impl TVApp {
                                 .clicked()
                             {
                                 open_path(&player_log);
+                            }
+                        });
+                    });
+
+                    ui.add_space(16.0);
+
+                    // ---------- 软件更新 ----------
+                    theme::card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        theme::section_header(
+                            ui,
+                            "软件更新",
+                            Some("从更新源检查新版本，下载安装包后按平台启动安装程序（Windows EXE / Ubuntu DEB）；其他平台打开发布页。"),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "当前版本  v{}",
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .color(TEXT)
+                                .size(13.5)
+                                .strong(),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.update_auto_check,
+                                    RichText::new("启动时自动检查").size(12.5),
+                                )
+                                .changed()
+                            {
+                                self.settings.save();
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("更新源").color(TEXT_DIM).size(12.5));
+                            let edit_w = (ui.available_width() - 20.0).max(220.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.settings_page.update_url_edit)
+                                    .hint_text("latest.json 地址")
+                                    .desired_width(edit_w)
+                                    .margin(egui::Margin::symmetric(10, 7)),
+                            );
+                            if resp.lost_focus() {
+                                let u = self.settings_page.update_url_edit.trim().to_string();
+                                if self.settings.update_feed_url != u {
+                                    self.settings.update_feed_url = u;
+                                    self.settings.save();
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+
+                        let state = self.updater.state();
+                        match state.clone() {
+                            UpdateState::Idle => {
+                                ui.label(
+                                    RichText::new("尚未检查更新").color(TEXT_FAINT).size(12.0),
+                                );
+                            }
+                            UpdateState::Checking => {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Spinner::new().size(15.0));
+                                    ui.label(RichText::new("正在检查更新…").color(TEXT_DIM).size(12.5));
+                                });
+                            }
+                            UpdateState::UpToDate { current, latest } => {
+                                ui.horizontal(|ui| {
+                                    theme::status_chip(ui, "已是最新版本", theme::GREEN);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "当前 v{current} · 最新 v{latest}"
+                                        ))
+                                        .color(TEXT_FAINT)
+                                        .size(11.5),
+                                    );
+                                });
+                            }
+                            UpdateState::Available(info) => {
+                                ui.horizontal(|ui| {
+                                    theme::status_chip(
+                                        ui,
+                                        &format!("发现新版本 {}", info.display_version()),
+                                        theme::GOLD,
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "当前 v{}",
+                                            env!("CARGO_PKG_VERSION")
+                                        ))
+                                        .color(TEXT_FAINT)
+                                        .size(11.5),
+                                    );
+                                });
+                                if !info.notes.trim().is_empty() {
+                                    ui.add_space(6.0);
+                                    egui::Frame::new()
+                                        .fill(theme::INPUT_BG)
+                                        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+                                        .corner_radius(9)
+                                        .inner_margin(egui::Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(info.notes.trim())
+                                                    .color(TEXT_DIM)
+                                                    .size(12.0),
+                                            );
+                                        });
+                                }
+                                ui.add_space(8.0);
+                                if info.asset.is_some() {
+                                    let btn_text = if info
+                                        .asset
+                                        .as_ref()
+                                        .map(|a| a.url.to_ascii_lowercase().ends_with(".deb"))
+                                        .unwrap_or(false)
+                                    {
+                                        "下载 DEB 安装包"
+                                    } else {
+                                        "下载 EXE 安装包"
+                                    };
+                                    ui.horizontal(|ui| {
+                                        if theme::button(
+                                            ui,
+                                            btn_text,
+                                            theme::ButtonKind::Primary,
+                                        )
+                                        .clicked()
+                                        {
+                                            let ctx = ui.ctx().clone();
+                                            self.updater.download(info.clone(), &ctx);
+                                        }
+                                    });
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "当前平台（{}）没有自动安装包，请前往发布页下载",
+                                            crate::core::updater::platform_key()
+                                        ))
+                                        .color(TEXT_DIM)
+                                        .size(12.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(&info.page_url)
+                                            .color(TEXT_FAINT)
+                                            .size(11.0),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if theme::button(
+                                            ui,
+                                            "打开发布页",
+                                            theme::ButtonKind::Primary,
+                                        )
+                                        .clicked()
+                                        {
+                                            if let Err(e) = crate::core::updater::open_url(&info.page_url) {
+                                                self.toast(format!("打开页面失败: {e:#}"));
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            UpdateState::Downloading {
+                                version,
+                                got,
+                                total,
+                            } => {
+                                ui.horizontal(|ui| {
+                                    let frac = if total > 0 {
+                                        (got as f32 / total as f32).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let text = if total > 0 {
+                                        format!(
+                                            "v{version}  {:.1} / {:.1} MB",
+                                            got as f64 / 1e6,
+                                            total as f64 / 1e6
+                                        )
+                                    } else {
+                                        format!("v{version}  {:.1} MB", got as f64 / 1e6)
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(frac)
+                                            .desired_width(360.0)
+                                            .text(text),
+                                    );
+                                    if theme::button(ui, "取消", theme::ButtonKind::Ghost).clicked() {
+                                        self.updater.cancel();
+                                    }
+                                });
+                            }
+                            UpdateState::Verifying { version } => {
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Spinner::new().size(15.0));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "正在完成 v{version} 安装包下载…"
+                                        ))
+                                        .color(TEXT_DIM)
+                                        .size(12.5),
+                                    );
+                                });
+                            }
+                            UpdateState::Ready { version, installer, kind } => {
+                                ui.horizontal(|ui| {
+                                    theme::status_chip(
+                                        ui,
+                                        &format!("v{version} 安装包已就绪"),
+                                        theme::GREEN,
+                                    );
+                                    ui.label(
+                                        RichText::new(kind.label())
+                                            .color(TEXT_DIM)
+                                            .size(12.0),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("安装包: {}", installer.display()))
+                                        .color(TEXT_FAINT)
+                                        .size(11.0),
+                                );
+                                ui.add_space(8.0);
+                                let (btn_label, hint) = match kind {
+                                    InstallerKind::Exe => (
+                                        "立即安装更新",
+                                        "将退出应用并启动 EXE 安装程序",
+                                    ),
+                                    InstallerKind::Deb => (
+                                        "运行 DEB 安装程序",
+                                        "将打开系统安装器，安装完成后请手动重启应用",
+                                    ),
+                                };
+                                ui.horizontal(|ui| {
+                                    if theme::button(
+                                        ui,
+                                        btn_label,
+                                        theme::ButtonKind::Primary,
+                                    )
+                                    .clicked()
+                                    {
+                                        let ctx = ui.ctx().clone();
+                                        self.install_update_and_exit(&ctx);
+                                    }
+                                    ui.label(
+                                        RichText::new(hint)
+                                            .color(TEXT_FAINT)
+                                            .size(11.0),
+                                    );
+                                });
+                            }
+                            UpdateState::Failed(e) => {
+                                ui.label(
+                                    RichText::new(trunc(&e, 180)).color(DANGER).size(12.0),
+                                );
+                            }
+                            UpdateState::Cancelled => {
+                                ui.label(
+                                    RichText::new("已取消下载").color(TEXT_DIM).size(12.0),
+                                );
+                            }
+                        }
+                        ui.add_space(8.0);
+                        let busy = state.is_busy();
+                        ui.horizontal(|ui| {
+                            if !busy
+                                && theme::button(ui, "检查更新", theme::ButtonKind::Ghost).clicked()
+                            {
+                                let url = self.settings_page.update_url_edit.trim().to_string();
+                                self.settings.update_feed_url = url.clone();
+                                self.settings.save();
+                                if url.is_empty() {
+                                    self.toast("请先填写更新源地址");
+                                } else {
+                                    let ctx = ui.ctx().clone();
+                                    self.updater.check(url, &ctx, false);
+                                }
+                            }
+                            if matches!(
+                                state,
+                                UpdateState::UpToDate { .. }
+                                    | UpdateState::Failed(_)
+                                    | UpdateState::Cancelled
+                            ) {
+                                ui.label(
+                                    RichText::new("更新会保留用户数据（设置/历史/配置缓存不受影响）")
+                                        .color(TEXT_FAINT)
+                                        .size(11.0),
+                                );
                             }
                         });
                     });

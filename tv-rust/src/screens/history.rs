@@ -43,8 +43,6 @@ impl TVApp {
                 if entries.is_empty() {
                     ui.centered_and_justified(|ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("✦").color(TEXT_FAINT).size(36.0));
-                            ui.add_space(8.0);
                             ui.label(RichText::new("暂无观看记录").color(TEXT_DIM).size(15.0));
                             ui.add_space(4.0);
                             ui.label(RichText::new("去首页挑一部开始观看吧").color(TEXT_FAINT).size(12.5));

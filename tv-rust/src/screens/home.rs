@@ -264,8 +264,6 @@ impl TVApp {
                 if vods.is_empty() {
                     ui.centered_and_justified(|ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("✦").color(TEXT_FAINT).size(34.0));
-                            ui.add_space(8.0);
                             ui.label(RichText::new("暂无内容").color(TEXT_DIM).size(15.0));
                         });
                     });

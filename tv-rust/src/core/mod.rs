@@ -13,4 +13,5 @@ pub mod player;
 pub mod settings;
 pub mod suggest;
 pub mod textures;
+pub mod updater;
 pub mod video_proxy;

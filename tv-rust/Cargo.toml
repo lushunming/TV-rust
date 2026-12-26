@@ -1,6 +1,6 @@
 [package]
 name = "tv_rust"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "TV-Multiplatform 桌面客户端：Rust + egui 前端，Kotlin/Java 爬虫宿主随包分发"
 authors = ["TV-Multiplatform"]
@@ -34,9 +34,14 @@ futures-util = "0.3"
 async-stream = "0.3"
 libloading = "0.8"
 sevenz-rust = { version = "0.6.1", default-features = false }
+# 自更新：版本比较与下载
+semver = "1"
 
 [build-dependencies]
 winres = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
 
 # cargo-packager 配置。安装包 / 应用包的具体格式由打包脚本按平台传入
 # （Windows: nsis，Linux: deb/appimage，macOS: app/dmg）。
