@@ -1,8 +1,9 @@
 name: package
 
 # 两平台产物：每个平台在自己的 runner 上编译 + jlink（jlink 不能交叉生成运行时），
-# 发布产物只保留安装包：Windows = NSIS setup.exe，Ubuntu = .deb（不再上传便携压缩包）。
-# 客户端自更新下载安装包：Windows 下载 exe，Ubuntu 下载 deb，其他平台打开 Release 页面。
+# 发布产物：Windows = NSIS setup.exe，Ubuntu = .deb + .AppImage（不再上传便携压缩包）。
+# 客户端自更新下载安装包：Windows 下载 exe，Ubuntu 下载 deb；其他平台/其他 Linux 发行版打开 Release 页面。
+# AppImage 作为额外便携产物一并发布，供非 Ubuntu 用户从 Release 页面手动下载。
 # macOS 暂不发布：没有 Developer ID 证书就无法签名/公证，出包会被 Gatekeeper 拦下，
 # 体感上等于发了个装不上的包；等签名链路具备后再加回来（packaging/package-macos.sh 保留备用）。
 # 触发方式：
@@ -73,6 +74,7 @@ jobs:
             artifact: TVRust-linux-x64
             paths: |
               dist/packager/*.deb
+              dist/packager/*.AppImage
 
     runs-on: ${{ matrix.os }}
 
@@ -149,14 +151,27 @@ jobs:
         shell: pwsh
         run: ./packaging/packager.ps1 -SkipPortable
 
-      - name: Installer (Ubuntu, deb)
+      - name: Installer (Ubuntu, deb + AppImage)
         if: runner.os == 'Linux'
         env:
           SKIP_PORTABLE: "1"
-          FORMATS: deb
+          FORMATS: deb,appimage
         run: |
           chmod +x packaging/packager.sh
           ./packaging/packager.sh
+
+      # AppImage 里内置了 jlink 运行时，linuxdeploy 会遍历并可能改写 AppDir 内的二进制。
+      # 解包后直接跑一次 java，确认排除 JDK 库之后运行时还能用（--appimage-extract 不需要 FUSE）。
+      - name: Smoke test AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          appimg="$(ls dist/packager/*.AppImage | head -n1)"
+          chmod +x "$appimg"
+          rm -rf squashfs-root
+          "$appimg" --appimage-extract >/dev/null
+          test -f squashfs-root/usr/lib/TVRust/spider-host-all.jar
+          squashfs-root/usr/lib/TVRust/runtime/bin/java -version
 
       - uses: actions/upload-artifact@v4
         with:
@@ -178,12 +193,12 @@ jobs:
           merge-multiple: true
 
       # upload-artifact 可能带回 dist/packager 层级；统一抽到 release-assets/。
-      # 只发布安装包：Windows setup.exe + Ubuntu deb（不再发布便携压缩包）。
+      # 发布安装包：Windows setup.exe + Ubuntu deb + AppImage（不再发布便携压缩包）。
       - name: Collect release assets
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          find dist -type f \( -name '*.exe' -o -name '*.deb' \) \
+          find dist -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) \
             -exec cp -v {} release-assets/ \;
           ls -lh release-assets
 
@@ -224,14 +239,14 @@ jobs:
       - name: Check release assets
         run: |
           set -euo pipefail
-          for pat in '*.exe' '*.deb' 'latest.json'; do
+          for pat in '*.exe' '*.deb' '*.AppImage' 'latest.json'; do
             if ! compgen -G "release-assets/$pat" >/dev/null; then
               echo "::error::release-assets 缺少 $pat，对应平台的构建/封装步骤可能被跳过或失败了"
               exit 1
             fi
           done
           jq -e '.version and .page_url and .assets["windows-x64"].url and .assets["linux-x64"].url' release-assets/latest.json >/dev/null
-          echo "OK: setup.exe / deb / latest.json 均已就绪"
+          echo "OK: setup.exe / deb / AppImage / latest.json 均已就绪"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

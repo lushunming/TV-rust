@@ -283,9 +283,9 @@ powershell -ExecutionPolicy Bypass -File packaging\make-update-manifest.ps1 `
 
 `.github/workflows/package.yml` 在推送 `v*` tag（或手动填写 tag）时会自动：
 
-1. 构建 Windows NSIS `setup.exe` 与 Ubuntu `.deb`（不再发布便携压缩包）；
+1. 构建 Windows NSIS `setup.exe` 与 Ubuntu `.deb` + `.AppImage`（不再发布便携压缩包）；
 2. 在 release job 中为 exe / deb 生成 `assets` 映射（只包含下载地址与文件大小）；
-3. 将 `setup.exe` / `.deb` / `latest.json` 一起上传到 GitHub Release。
+3. 将 `setup.exe` / `.deb` / `.AppImage` / `latest.json` 一起上传到 GitHub Release。
 
 无需额外配置 Secrets。
 
